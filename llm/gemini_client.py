@@ -69,7 +69,11 @@ class GeminiAssistant:
     def _build_config(self, extra_context: Optional[str] = None) -> types.GenerateContentConfig:
         blocks = [self._system_instruction]
         if self._display_name:
-            blocks.append(f"El usuario actual con quien hablas se llama {self._display_name}.")
+            blocks.append(
+                f"El nombre registrado del usuario es {self._display_name}. "
+                "IMPORTANTE: no menciones ni repitas su nombre en tus respuestas normales; "
+                "úsalo únicamente si te pregunta explícitamente cómo se llama (o en el saludo inicial)."
+            )
         if self._custom_notes:
             blocks.append(f"Información y preferencias guardadas del usuario: {self._custom_notes}")
         if extra_context:
@@ -164,14 +168,14 @@ class GeminiAssistant:
         if is_returning:
             prompt = (
                 f"El usuario {name} acaba de iniciar sesión de nuevo. "
-                f"Salúdalo con calidez usando su nombre ({first_name}) en una o dos oraciones muy cortas "
-                "y pregúntale en qué puedes ayudarlo hoy."
+                f"Para este saludo inicial sí usa su nombre ({first_name}) una sola vez en una o dos "
+                "oraciones muy cortas y pregúntale en qué puedes ayudarlo hoy."
             )
         else:
             prompt = (
                 f"El usuario {name} acaba de registrarse e iniciar sesión por primera vez. "
-                f"Preséntate brevemente como Chuzy y salúdalo por su nombre ({first_name}) en una o dos "
-                "oraciones cortas, amigables y seguras."
+                f"Preséntate brevemente como Chuzy y para este saludo inicial sí usa su nombre ({first_name}) "
+                "una sola vez en una o dos oraciones cortas, amigables y seguras."
             )
 
         turn_config = self._build_config(
