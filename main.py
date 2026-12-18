@@ -133,6 +133,13 @@ class AssistantOrchestrator:
                 "Conversación reiniciada. Pulsa Espacio para hablar",
             )
 
+    @staticmethod
+    def _format_hud_error(exc: Exception) -> str:
+        detail = str(exc).strip()
+        if not detail:
+            return "Ocurrió un error. Revisa la consola y vuelve a intentar"
+        return detail if len(detail) <= 95 else f"{detail[:92]}..."
+
     async def _run_browser_voice_turn(self, pcm_bytes: bytes, sample_rate: int) -> None:
         try:
             await self.hub.set_state("thinking", 0.0, "Transcribiendo...")
@@ -181,7 +188,7 @@ class AssistantOrchestrator:
             await self.hub.set_state(
                 "idle",
                 0.0,
-                "Ocurrió un error. Revisa la consola y vuelve a intentar",
+                self._format_hud_error(exc),
             )
 
     async def _run_voice_turn(self) -> None:
@@ -228,7 +235,7 @@ class AssistantOrchestrator:
             await self.hub.set_state(
                 "idle",
                 0.0,
-                "Ocurrió un error. Revisa la consola y vuelve a intentar",
+                self._format_hud_error(exc),
             )
 
 

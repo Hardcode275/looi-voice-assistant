@@ -46,10 +46,17 @@ class TextToSpeechPlayer:
             else None
         )
 
-    def _synthesize_gemini_sync(self, text: str) -> tuple[bytes, str]:
+    FALLBACK_GEMINI_TTS_MODELS = (
+        "gemini-3.8-flash-lite-tts",
+        "gemini-3.1-flash-tts-preview",
+        "gemini-2.5-flash-preview-tts",
+    )
+
+    def _synthesize_gemini_sync(self, text: str, model: Optional[str] = None) -> tuple[bytes, str]:
         if self._genai_client is None:
             raise RuntimeError("No hay cliente de Gemini configurado para TTS.")
 
+        target_model = (model or self.gemini_tts_model).strip()
         voice_name = (self.gemini_tts_voice or "Nova").strip() or "Nova"
         config = types.GenerateContentConfig(
             response_modalities=["AUDIO"],
@@ -65,7 +72,7 @@ class TextToSpeechPlayer:
         )
 
         response = self._genai_client.models.generate_content(
-            model=self.gemini_tts_model,
+            model=target_model,
             contents=text,
             config=config,
         )
@@ -146,19 +153,47 @@ class TextToSpeechPlayer:
             return b"", "audio/wav"
 
         voice_name = (self.gemini_tts_voice or "Nova").strip() or "Nova"
-        try:
-            audio_bytes, mime_type = await asyncio.to_thread(
-                self._synthesize_gemini_sync, text
-            )
-        except Exception as exc:
-            msg = str(exc)
+        candidate_models: list[str] = []
+        for m in (self.gemini_tts_model, *self.FALLBACK_GEMINI_TTS_MODELS):
+            if m and m not in candidate_models:
+                candidate_models.append(m)
+
+        last_exc: Optional[Exception] = None
+        audio_bytes = b""
+        mime_type = "audio/wav"
+        used_model = self.gemini_tts_model
+
+        for model_name in candidate_models:
+            try:
+                audio_bytes, mime_type = await asyncio.to_thread(
+                    self._synthesize_gemini_sync, text, model_name
+                )
+                used_model = model_name
+                break
+            except Exception as exc:
+                last_exc = exc
+                msg = str(exc)
+                is_quota_or_missing = (
+                    "RESOURCE_EXHAUSTED" in msg
+                    or "429" in msg
+                    or "NOT_FOUND" in msg
+                    or "404" in msg
+                )
+                if not is_quota_or_missing:
+                    raise
+
+        if not audio_bytes:
+            msg = str(last_exc or "")
             if "RESOURCE_EXHAUSTED" in msg or "429" in msg:
                 raise RuntimeError(
                     "Se alcanzó la cuota de Gemini TTS (voz Nova). "
                     "Espera a que se renueve o revisa tu plan en Google AI Studio."
-                ) from exc
-            raise
-        print(f"[TTS] Gemini ({self.gemini_tts_model} / {voice_name})")
+                ) from last_exc
+            if last_exc is not None:
+                raise last_exc
+            raise RuntimeError("Gemini TTS no devolvió datos de audio.")
+
+        print(f"[TTS] Gemini ({used_model} / {voice_name})")
 
         mime_lower = mime_type.lower()
         if audio_bytes and "wav" not in mime_lower and "mpeg" not in mime_lower and "mp3" not in mime_lower:
