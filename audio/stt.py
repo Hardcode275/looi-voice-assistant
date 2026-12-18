@@ -2,8 +2,10 @@
 
 import asyncio
 from collections import deque
+import re
 import threading
 from typing import Callable, Optional
+import unicodedata
 
 import numpy as np
 import speech_recognition as sr
@@ -17,6 +19,21 @@ except (ImportError, OSError):
 def is_local_audio_available() -> bool:
     """Indica si PortAudio/sounddevice está disponible para audio local."""
     return sd is not None
+
+
+_WAKE_WORD_RE = re.compile(
+    r"\b(?:hola\s+)?(?:chuzy|chuzi|chusi|chusy|chuchi|chuy|tusi|tuzi)\b",
+    re.IGNORECASE,
+)
+
+
+def matches_wake_word(text: str) -> bool:
+    """Detecta variaciones fonéticas de 'hola chuzy' o 'chuzy'."""
+    if not text:
+        return False
+    normalized = unicodedata.normalize("NFKD", text)
+    ascii_text = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    return bool(_WAKE_WORD_RE.search(ascii_text))
 
 
 class SpeechRecognizer:
@@ -146,3 +163,68 @@ class SpeechRecognizer:
         )
 
         return await self.transcribe_pcm(pcm_bytes, self.sample_rate)
+
+    def _record_wake_phrase(self, stop_event: threading.Event) -> bytes:
+        block_duration = 0.05
+        block_size = int(self.sample_rate * block_duration)
+        max_phrase_blocks = int(2.2 / block_duration)
+        silence_blocks_limit = int(0.65 / block_duration)
+        pre_roll_blocks = int(0.35 / block_duration)
+
+        if sd is None:
+            return b""
+
+        pre_roll: deque[np.ndarray] = deque(maxlen=pre_roll_blocks)
+        recorded_chunks: list[np.ndarray] = []
+        speech_started = False
+        silent_blocks = 0
+
+        with sd.InputStream(
+            samplerate=self.sample_rate,
+            channels=1,
+            dtype="int16",
+            blocksize=block_size,
+        ) as stream:
+            while not stop_event.is_set():
+                chunk, _ = stream.read(block_size)
+                mono = chunk[:, 0].copy()
+                float_chunk = mono.astype(np.float32) / 32768.0
+                rms = float(np.sqrt(np.mean(np.square(float_chunk))))
+
+                if not speech_started:
+                    pre_roll.append(mono)
+                    if rms >= self.silence_threshold:
+                        speech_started = True
+                        recorded_chunks.extend(pre_roll)
+                        silent_blocks = 0
+                else:
+                    recorded_chunks.append(mono)
+                    if len(recorded_chunks) >= max_phrase_blocks:
+                        break
+                    if rms < self.silence_threshold:
+                        silent_blocks += 1
+                        if silent_blocks >= silence_blocks_limit:
+                            break
+                    else:
+                        silent_blocks = 0
+
+        if not recorded_chunks:
+            return b""
+        return np.concatenate(recorded_chunks).tobytes()
+
+    async def listen_once_for_wake_word(self, stop_event: threading.Event) -> bool:
+        """Escucha en segundo plano hasta detectar 'hola chuzy' o 'chuzy'."""
+        pcm_bytes = await asyncio.to_thread(self._record_wake_phrase, stop_event)
+        if not pcm_bytes or stop_event.is_set():
+            return False
+        try:
+            text = await asyncio.wait_for(
+                self.transcribe_pcm(pcm_bytes, self.sample_rate),
+                timeout=6.0,
+            )
+        except Exception:
+            return False
+        if matches_wake_word(text):
+            print(f"[Wake Word] Detectado: {text}", flush=True)
+            return True
+        return False

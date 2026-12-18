@@ -104,7 +104,10 @@ class ClientVoiceSession:
     tts: TextToSpeechPlayer
     active_task: Optional[asyncio.Task[None]] = None
     greeting_task: Optional[asyncio.Task[None]] = None
+    wake_task: Optional[asyncio.Task[None]] = None
     stop_event: threading.Event = field(default_factory=threading.Event)
+    wake_stop_event: threading.Event = field(default_factory=threading.Event)
+    wake_enabled: bool = True
     last_level_sent: float = 0.0
     greeted: bool = False
 
@@ -161,6 +164,7 @@ class AssistantOrchestrator:
                 user=user,
                 llm=llm,
                 tts=tts,
+                wake_enabled=self.settings.wake_word_enabled,
             )
             self._sessions[client_id] = session
         else:
@@ -173,9 +177,57 @@ class AssistantOrchestrator:
         session = self._sessions.pop(client_id, None)
         if session is not None:
             session.stop_event.set()
-            for task in (session.greeting_task, session.active_task):
+            session.wake_stop_event.set()
+            for task in (session.greeting_task, session.active_task, session.wake_task):
                 if task is not None and not task.done():
                     task.cancel()
+
+    def _start_local_wake_loop(self, session: ClientVoiceSession) -> None:
+        if self.audio_mode != "local" or not session.wake_enabled:
+            return
+        if session.wake_task is not None and not session.wake_task.done():
+            return
+        session.wake_stop_event.clear()
+        session.wake_task = asyncio.create_task(self._local_wake_loop(session))
+
+    async def _stop_local_wake_loop(self, session: ClientVoiceSession) -> None:
+        session.wake_stop_event.set()
+        task = session.wake_task
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        session.wake_task = None
+
+    async def _local_wake_loop(self, session: ClientVoiceSession) -> None:
+        cid = session.client_id
+        try:
+            while session.wake_enabled and cid in self._sessions:
+                if (
+                    self.hub.get_state_name(cid) != "idle"
+                    or (session.active_task is not None and not session.active_task.done())
+                    or (session.greeting_task is not None and not session.greeting_task.done())
+                    or self._local_audio_lock.locked()
+                ):
+                    await asyncio.sleep(0.25)
+                    continue
+
+                detected = False
+                async with self._local_audio_lock:
+                    if session.wake_stop_event.is_set() or self.hub.get_state_name(cid) != "idle":
+                        await asyncio.sleep(0.15)
+                        continue
+                    detected = await self.stt.listen_once_for_wake_word(session.wake_stop_event)
+
+                if detected and session.wake_enabled and cid in self._sessions:
+                    session.stop_event.clear()
+                    session.active_task = asyncio.create_task(self._run_voice_turn(session))
+                    return
+                await asyncio.sleep(0.1)
+        except asyncio.CancelledError:
+            return
 
     @staticmethod
     def _cancel_task(task: Optional[asyncio.Task[None]]) -> None:
@@ -249,6 +301,7 @@ class AssistantOrchestrator:
             if self.audio_mode == "browser":
                 return
             self._cancel_task(session.greeting_task)
+            await self._stop_local_wake_loop(session)
             if session.active_task is not None and not session.active_task.done():
                 if self.hub.get_state_name(client_id) == "listening":
                     session.stop_event.set()
@@ -256,6 +309,15 @@ class AssistantOrchestrator:
 
             session.stop_event.clear()
             session.active_task = asyncio.create_task(self._run_voice_turn(session))
+
+        elif action == "set_wake_word":
+            enabled = bool(payload.get("enabled", True))
+            session.wake_enabled = enabled
+            if self.audio_mode == "local":
+                if enabled:
+                    self._start_local_wake_loop(session)
+                else:
+                    await self._stop_local_wake_loop(session)
 
         elif action == "browser_audio":
             # El usuario habló: cancelamos saludo o turno previo colgado para nunca quedar atrapados
@@ -310,16 +372,18 @@ class AssistantOrchestrator:
         elif action in ("interrupt", "stop_and_reset"):
             session.stop_event.set()
             self._cancel_task(session.greeting_task)
+            await self._stop_local_wake_loop(session)
             if session.active_task is not None and not session.active_task.done():
                 session.active_task.cancel()
             session.active_task = None
             session.greeting_task = None
             status_msg = (
-                "Proceso detenido. Pulsa Espacio o toca para hablar"
+                "Proceso detenido. Di 'Hola Chuzy' o pulsa Espacio"
                 if action == "stop_and_reset"
-                else "Pulsa Espacio o toca para hablar"
+                else "Di 'Hola Chuzy' o pulsa Espacio para hablar"
             )
             await self.hub.set_state(client_id, "idle", 0.0, status_msg)
+            self._start_local_wake_loop(session)
 
         elif action == "reset":
             self.store.clear_messages(user.id)
@@ -400,18 +464,20 @@ class AssistantOrchestrator:
                 cid,
                 "idle",
                 0.0,
-                f"{greeting} (Pulsa Espacio para hablar)",
+                f"{greeting} (Di 'Hola Chuzy' o pulsa Espacio)",
             )
         except asyncio.CancelledError:
-            await self.hub.set_state(cid, "idle", 0.0, "Pulsa Espacio o toca para hablar")
+            await self.hub.set_state(cid, "idle", 0.0, "Di 'Hola Chuzy' o pulsa Espacio")
         except Exception as exc:
             print(f"[Saludo aviso {user.username}]: {exc}")
             await self.hub.set_state(
                 cid,
                 "idle",
                 0.0,
-                f"Hola {first_name}, pulsa Espacio o toca para hablar",
+                f"Hola {first_name}, di 'Hola Chuzy' o pulsa Espacio",
             )
+        finally:
+            self._start_local_wake_loop(session)
 
     async def _run_browser_voice_turn(
         self,
@@ -553,7 +619,7 @@ class AssistantOrchestrator:
                     cid,
                     "idle",
                     0.0,
-                    "Pulsa Espacio o toca para hablar",
+                    "Di 'Hola Chuzy' o pulsa Espacio para hablar",
                 )
         except Exception as exc:
             print(f"[Error {user.username}]: {exc}")
@@ -563,6 +629,8 @@ class AssistantOrchestrator:
                 0.0,
                 self._format_hud_error(exc),
             )
+        finally:
+            self._start_local_wake_loop(session)
 
 
 async def _open_browser_when_ready(url: str) -> None:

@@ -38,6 +38,7 @@ class Settings:
     host: str = "0.0.0.0"
     port: int = 8000
     audio_mode: str = "auto"
+    wake_word_enabled: bool = True
     db_path: str = "data/chuzy.db"
     google_client_id: str = ""
     google_client_secret: str = ""
@@ -65,6 +66,7 @@ class Settings:
             host=(os.getenv("HOST", "0.0.0.0").strip() or "0.0.0.0"),
             port=int((os.getenv("PORT", "8000").strip() or "8000")),
             audio_mode=os.getenv("AUDIO_MODE", "auto").strip().lower(),
+            wake_word_enabled=os.getenv("WAKE_WORD_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off"),
             db_path=(os.getenv("CHUZY_DB_PATH", "data/chuzy.db").strip() or "data/chuzy.db"),
             google_client_id=os.getenv("GOOGLE_CLIENT_ID", "").strip(),
             google_client_secret=os.getenv("GOOGLE_CLIENT_SECRET", "").strip(),

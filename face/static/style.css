@@ -71,6 +71,19 @@ body {
   color: rgba(180, 244, 255, 0.75);
 }
 
+.wake-pill.active {
+  border-color: rgba(0, 229, 255, 0.75);
+  background: rgba(0, 229, 255, 0.16);
+  color: #ffffff;
+  opacity: 0.95;
+  box-shadow: 0 0 12px rgba(0, 229, 255, 0.22);
+}
+
+.wake-pill.off {
+  opacity: 0.52;
+  color: rgba(180, 220, 230, 0.6);
+}
+
 .user-dot {
   width: 7px;
   height: 7px;

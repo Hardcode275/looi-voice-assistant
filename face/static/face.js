@@ -13,6 +13,7 @@
   const userAvatar = document.getElementById("user-avatar");
   const userDot = document.getElementById("user-dot");
   const userNameLabel = document.getElementById("user-name-label");
+  const wakeToggleBtn = document.getElementById("wake-toggle-btn");
   const logoutBtn = document.getElementById("logout-btn");
 
   const authOverlay = document.getElementById("auth-overlay");
@@ -43,6 +44,15 @@
   let hasSentGreeting = false;
   let pendingGreetingAudio = null;
   let thinkingWatchdogId = null;
+
+  // Wake word manos libres ("Hola Chuzy" / "Chuzy")
+  const BrowserSpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  const WAKE_WORD_RE = /\b(?:hola\s+)?(?:chuzy|chuzi|chusi|chusy|chuchi|chuy|tusi|tuzi)\b/i;
+  let wakeEnabled = localStorage.getItem("chuzy_wake_enabled") !== "false";
+  let wakeRec = null;
+  let wakeRestartTimer = null;
+  let wakeNeedsPermission = false;
+  let wakeCooldownUntil = 0;
 
   const CYAN = "#00E5FF";
   const BG = "#000000";
@@ -284,8 +294,172 @@
     }));
   }
 
+  function playWakeChime() {
+    try {
+      const ctxAudio = unlockAudioContext();
+      const now = ctxAudio.currentTime;
+      const notes = [659.25, 987.77]; // E5 -> B5 suave
+      notes.forEach((freq, idx) => {
+        const osc = ctxAudio.createOscillator();
+        const gain = ctxAudio.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + idx * 0.08);
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.08);
+        gain.gain.exponentialRampToValueAtTime(0.075, now + idx * 0.08 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.08 + 0.14);
+        osc.connect(gain);
+        gain.connect(ctxAudio.destination);
+        osc.start(now + idx * 0.08);
+        osc.stop(now + idx * 0.08 + 0.15);
+      });
+    } catch (_) {}
+  }
+
+  function updateWakeUi() {
+    if (!wakeToggleBtn) return;
+    if (remote.audioMode === "browser" && !BrowserSpeechRec) {
+      wakeToggleBtn.textContent = "🎙 Solo botón";
+      wakeToggleBtn.classList.remove("active");
+      wakeToggleBtn.classList.add("off");
+      wakeToggleBtn.title = "Tu navegador no soporta detección continua de voz; usa Espacio o toca para hablar.";
+      return;
+    }
+    if (wakeNeedsPermission && wakeEnabled) {
+      wakeToggleBtn.textContent = "🎙 Activar \"Hola Chuzy\"";
+      wakeToggleBtn.classList.remove("active");
+      wakeToggleBtn.classList.remove("off");
+      return;
+    }
+    wakeToggleBtn.textContent = wakeEnabled ? "🎙 \"Hola Chuzy\" ON" : "🎙 \"Hola Chuzy\" OFF";
+    wakeToggleBtn.classList.toggle("active", wakeEnabled);
+    wakeToggleBtn.classList.toggle("off", !wakeEnabled);
+  }
+
+  function shouldRunBrowserWakeWord() {
+    return (
+      Boolean(currentUser) &&
+      wakeEnabled &&
+      !wakeNeedsPermission &&
+      remote.audioMode === "browser" &&
+      Boolean(BrowserSpeechRec) &&
+      remote.state === "idle" &&
+      !isRecording &&
+      !isPlayingAudio &&
+      !pendingGreetingAudio &&
+      authOverlay.classList.contains("hidden") &&
+      profileOverlay.classList.contains("hidden")
+    );
+  }
+
+  function stopWakeWordListener() {
+    clearTimeout(wakeRestartTimer);
+    wakeRestartTimer = null;
+    if (wakeRec) {
+      const rec = wakeRec;
+      wakeRec = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try { rec.abort(); } catch (_) {
+        try { rec.stop(); } catch (_) {}
+      }
+    }
+  }
+
+  function scheduleWakeWordRestart(delayMs = 450) {
+    clearTimeout(wakeRestartTimer);
+    wakeRestartTimer = setTimeout(() => {
+      wakeRestartTimer = null;
+      if (shouldRunBrowserWakeWord()) {
+        startWakeWordListener();
+      }
+    }, delayMs);
+  }
+
+  function normalizeForWake(str) {
+    return String(str || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+  }
+
+  function startWakeWordListener() {
+    if (wakeRec || !shouldRunBrowserWakeWord()) return;
+    if (performance.now() < wakeCooldownUntil) {
+      scheduleWakeWordRestart(450);
+      return;
+    }
+    try {
+      const rec = new BrowserSpeechRec();
+      rec.lang = "es-MX";
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 2;
+      wakeRec = rec;
+
+      rec.onresult = (event) => {
+        if (!shouldRunBrowserWakeWord()) return;
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          for (let j = 0; j < res.length; j++) {
+            const text = normalizeForWake(res[j].transcript);
+            if (WAKE_WORD_RE.test(text)) {
+              wakeCooldownUntil = performance.now() + 2000;
+              stopWakeWordListener();
+              unlockAudioContext();
+              playWakeChime();
+              setTimeout(() => {
+                if (currentUser && !isRecording && !isPlayingAudio && remote.state === "idle") {
+                  startBrowserRecording();
+                }
+              }, 160);
+              return;
+            }
+          }
+        }
+      };
+
+      rec.onerror = (event) => {
+        const err = event && event.error;
+        if (err === "not-allowed" || err === "service-not-allowed") {
+          wakeNeedsPermission = true;
+          stopWakeWordListener();
+          updateWakeUi();
+        }
+      };
+
+      rec.onend = () => {
+        if (wakeRec === rec) {
+          wakeRec = null;
+        }
+        if (shouldRunBrowserWakeWord()) {
+          scheduleWakeWordRestart(450);
+        }
+      };
+
+      rec.start();
+    } catch (_) {
+      wakeRec = null;
+      scheduleWakeWordRestart(1200);
+    }
+  }
+
+  function syncWakeWordState() {
+    updateWakeUi();
+    if (remote.audioMode !== "browser") {
+      stopWakeWordListener();
+      return;
+    }
+    if (shouldRunBrowserWakeWord()) {
+      startWakeWordListener();
+    } else {
+      stopWakeWordListener();
+    }
+  }
+
   async function startBrowserRecording() {
     if (isRecording || isPlayingAudio) return;
+    stopWakeWordListener();
+    wakeNeedsPermission = false;
     try {
       const ctxAudio = ensureAudioContext();
       if (!micStream || micStream.getTracks().every((t) => t.readyState !== "live")) {
@@ -487,6 +661,7 @@
     currentUser = null;
     hasSentGreeting = false;
     pendingGreetingAudio = null;
+    stopWakeWordListener();
     userBar.classList.add("hidden");
     userAvatar.classList.add("hidden");
     userDot.classList.remove("hidden");
@@ -516,9 +691,10 @@
     }
     userBar.classList.remove("hidden");
     authOverlay.classList.add("hidden");
-    remote.statusText = `Hola ${user.display_name || user.username}, pulsa Espacio para hablar`;
+    remote.statusText = `Hola ${user.display_name || user.username}, di "Hola Chuzy" o pulsa Espacio`;
     updateHud();
     connectWebSocket();
+    syncWakeWordState();
   }
 
   function openProfileModal() {
@@ -529,6 +705,7 @@
     profileNotes.value = currentUser.custom_notes || "";
     profileMsg.classList.add("hidden");
     profileOverlay.classList.remove("hidden");
+    syncWakeWordState();
   }
 
   async function apiJson(url, options = {}) {
@@ -678,11 +855,13 @@
 
   profileCloseBtn.addEventListener("click", () => {
     profileOverlay.classList.add("hidden");
+    syncWakeWordState();
   });
 
   profileOverlay.addEventListener("click", (event) => {
     if (event.target === profileOverlay) {
       profileOverlay.classList.add("hidden");
+      syncWakeWordState();
     }
   });
 
@@ -724,6 +903,32 @@
     }
   });
 
+  wakeToggleBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    unlockAudioContext();
+    if (wakeNeedsPermission && remote.audioMode === "browser") {
+      try {
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          const tmpStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          tmpStream.getTracks().forEach((t) => t.stop());
+        }
+        wakeNeedsPermission = false;
+        wakeEnabled = true;
+      } catch (_) {
+        remote.statusText = "Permite el micrófono en el navegador para usar 'Hola Chuzy'";
+        updateHud();
+        return;
+      }
+    } else {
+      wakeEnabled = !wakeEnabled;
+    }
+    localStorage.setItem("chuzy_wake_enabled", wakeEnabled ? "true" : "false");
+    if (remote.audioMode === "local") {
+      sendAction("set_wake_word", { enabled: wakeEnabled });
+    }
+    syncWakeWordState();
+  });
+
   logoutBtn.addEventListener("click", async (event) => {
     event.stopPropagation();
     if (isRecording) stopBrowserRecording(true);
@@ -760,6 +965,9 @@
           timezone: tzName,
           utc_offset_minutes: new Date().getTimezoneOffset(),
         }));
+        if (remote.audioMode === "local") {
+          sendAction("set_wake_word", { enabled: wakeEnabled });
+        }
       }
     };
 
@@ -812,9 +1020,9 @@
     };
   }
 
-  function sendAction(action) {
+  function sendAction(action, extra = {}) {
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ action }));
+      ws.send(JSON.stringify({ action, ...extra }));
     }
   }
 
@@ -890,6 +1098,7 @@
     } else {
       clearThinkingWatchdog();
     }
+    syncWakeWordState();
   }
 
   function isModalOrTyping(event) {
@@ -947,6 +1156,7 @@
     }
     if (event.code === "Escape" && !profileOverlay.classList.contains("hidden")) {
       profileOverlay.classList.add("hidden");
+      syncWakeWordState();
       return;
     }
     if (isModalOrTyping(event)) {
