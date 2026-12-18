@@ -1,4 +1,4 @@
-"""Síntesis de voz con Gemini TTS (voz por defecto) o Edge TTS y lip-sync RMS."""
+"""Síntesis de voz fija con Gemini TTS (voz Nova) y lip-sync RMS."""
 
 import asyncio
 import io
@@ -7,7 +7,6 @@ import threading
 from typing import Callable, Optional
 import wave
 
-import edge_tts
 from google import genai
 from google.genai import types
 import numpy as np
@@ -24,7 +23,7 @@ except (ImportError, OSError):
 
 
 class TextToSpeechPlayer:
-    """Convierte texto a voz (Gemini TTS por defecto) y lo reproduce con amplitud en vivo."""
+    """Convierte texto a voz usando exclusivamente Gemini TTS (Nova)."""
 
     def __init__(
         self,
@@ -51,20 +50,24 @@ class TextToSpeechPlayer:
         if self._genai_client is None:
             raise RuntimeError("No hay cliente de Gemini configurado para TTS.")
 
-        config_kwargs: dict[str, object] = {"response_modalities": ["AUDIO"]}
-        if self.gemini_tts_voice:
-            config_kwargs["speech_config"] = types.SpeechConfig(
+        voice_name = (self.gemini_tts_voice or "Nova").strip() or "Nova"
+        config = types.GenerateContentConfig(
+            response_modalities=["AUDIO"],
+            temperature=0.0,
+            seed=42,
+            speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name=self.gemini_tts_voice
+                        voice_name=voice_name
                     )
                 )
-            )
+            ),
+        )
 
         response = self._genai_client.models.generate_content(
             model=self.gemini_tts_model,
             contents=text,
-            config=types.GenerateContentConfig(**config_kwargs),
+            config=config,
         )
 
         if response.candidates:
@@ -73,14 +76,6 @@ class TextToSpeechPlayer:
                     return part.inline_data.data, (part.inline_data.mime_type or "audio/wav")
 
         raise RuntimeError("Gemini TTS no devolvió datos de audio.")
-
-    async def _synthesize_edge_mp3(self, text: str) -> bytes:
-        communicate = edge_tts.Communicate(text=text, voice=self.voice)
-        audio_buffer = bytearray()
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_buffer.extend(chunk["data"])
-        return bytes(audio_buffer)
 
     @staticmethod
     def _pcm_to_wav_bytes(raw_bytes: bytes, sample_rate: int) -> bytes:
@@ -146,30 +141,24 @@ class TextToSpeechPlayer:
                 on_level(0.0)
 
     async def synthesize(self, text: str) -> tuple[bytes, str]:
-        """Sintetiza el texto y devuelve bytes listos para reproducir (WAV o MP3)."""
+        """Sintetiza el texto usando exclusivamente la voz configurada de Gemini TTS (Nova)."""
         if not text.strip():
             return b"", "audio/wav"
 
-        audio_bytes = b""
-        mime_type = "audio/wav"
-
-        if self.provider == "gemini":
-            try:
-                audio_bytes, mime_type = await asyncio.to_thread(
-                    self._synthesize_gemini_sync, text
-                )
-                label = self.gemini_tts_voice or "por defecto"
-                print(f"[TTS] Gemini ({self.gemini_tts_model} / {label})")
-            except Exception as exc:
-                print(
-                    f"[TTS] Gemini TTS no disponible ({exc}). "
-                    f"Usando respaldo Edge TTS ({self.voice}).",
-                    flush=True,
-                )
-
-        if not audio_bytes:
-            audio_bytes = await self._synthesize_edge_mp3(text)
-            mime_type = "audio/mpeg"
+        voice_name = (self.gemini_tts_voice or "Nova").strip() or "Nova"
+        try:
+            audio_bytes, mime_type = await asyncio.to_thread(
+                self._synthesize_gemini_sync, text
+            )
+        except Exception as exc:
+            msg = str(exc)
+            if "RESOURCE_EXHAUSTED" in msg or "429" in msg:
+                raise RuntimeError(
+                    "Se alcanzó la cuota de Gemini TTS (voz Nova). "
+                    "Espera a que se renueve o revisa tu plan en Google AI Studio."
+                ) from exc
+            raise
+        print(f"[TTS] Gemini ({self.gemini_tts_model} / {voice_name})")
 
         mime_lower = mime_type.lower()
         if audio_bytes and "wav" not in mime_lower and "mpeg" not in mime_lower and "mp3" not in mime_lower:
