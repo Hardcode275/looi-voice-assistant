@@ -6,10 +6,12 @@ import base64
 import socket
 import threading
 import time
-from typing import Any
+from typing import Any, Optional
+import uuid
 import webbrowser
 
 import uvicorn
+from fastapi import WebSocket
 
 from audio import SpeechRecognizer, TextToSpeechPlayer, is_local_audio_available
 from config import Settings
@@ -69,7 +71,11 @@ class AssistantOrchestrator:
         self._last_level_sent = now
         asyncio.create_task(self.hub.set_level(level))
 
-    async def handle_action(self, payload: dict[str, Any]) -> None:
+    async def handle_action(
+        self,
+        payload: dict[str, Any],
+        websocket: Optional[WebSocket] = None,
+    ) -> None:
         """Procesa acciones enviadas desde la interfaz web (Espacio / clic / audio)."""
         action = str(payload.get("action", "")).strip()
 
@@ -102,7 +108,7 @@ class AssistantOrchestrator:
                 )
                 return
             self._active_task = asyncio.create_task(
-                self._run_browser_voice_turn(pcm_bytes, sample_rate)
+                self._run_browser_voice_turn(pcm_bytes, sample_rate, websocket)
             )
 
         elif action == "speech_ended":
@@ -138,11 +144,18 @@ class AssistantOrchestrator:
         detail = str(exc).strip()
         if "503" in detail or "UNAVAILABLE" in detail:
             return "Gemini está saturado temporalmente (503). Intenta de nuevo"
+        if "504" in detail or "DEADLINE_EXCEEDED" in detail:
+            return "Gemini tardó demasiado (504). Intenta de nuevo"
         if not detail:
             return "Ocurrió un error. Revisa la consola y vuelve a intentar"
         return detail if len(detail) <= 95 else f"{detail[:92]}..."
 
-    async def _run_browser_voice_turn(self, pcm_bytes: bytes, sample_rate: int) -> None:
+    async def _run_browser_voice_turn(
+        self,
+        pcm_bytes: bytes,
+        sample_rate: int,
+        websocket: Optional[WebSocket] = None,
+    ) -> None:
         try:
             await self.hub.set_state("thinking", 0.0, "Transcribiendo...")
             user_text = await self.stt.transcribe_pcm(pcm_bytes, sample_rate)
@@ -171,14 +184,17 @@ class AssistantOrchestrator:
                 return
 
             await self.hub.set_state("speaking", 0.0, "Hablando...")
-            await self.hub.broadcast_event(
-                {
-                    "type": "speak_audio",
-                    "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
-                    "mime_type": mime_type,
-                    "text": reply,
-                }
-            )
+            event_payload = {
+                "type": "speak_audio",
+                "turn_id": uuid.uuid4().hex,
+                "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
+                "mime_type": mime_type,
+                "text": reply,
+            }
+            if websocket is not None:
+                await self.hub.send_to(websocket, event_payload)
+            else:
+                await self.hub.broadcast_event(event_payload)
         except asyncio.CancelledError:
             await self.hub.set_state(
                 "idle",

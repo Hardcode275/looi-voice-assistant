@@ -40,7 +40,7 @@ class TextToSpeechPlayer:
         self._genai_client = (
             genai.Client(
                 api_key=gemini_api_key,
-                http_options=types.HttpOptions(api_version="v1beta", timeout=20000),
+                http_options=types.HttpOptions(api_version="v1beta", timeout=35000),
             )
             if gemini_api_key
             else None
@@ -184,6 +184,8 @@ class TextToSpeechPlayer:
                             "404",
                             "UNAVAILABLE",
                             "503",
+                            "DEADLINE_EXCEEDED",
+                            "504",
                             "INTERNAL",
                             "500",
                             "timed out",
@@ -192,7 +194,9 @@ class TextToSpeechPlayer:
                     )
                     if not is_transient_or_missing:
                         raise
-                    if attempt == 0 and ("503" in msg or "UNAVAILABLE" in msg):
+                    if attempt == 0 and any(
+                        t in msg for t in ("503", "UNAVAILABLE", "504", "DEADLINE_EXCEEDED")
+                    ):
                         await asyncio.sleep(0.7)
                     else:
                         break
@@ -206,9 +210,9 @@ class TextToSpeechPlayer:
                     "Se alcanzó la cuota de Gemini TTS (voz Nova). "
                     "Espera a que se renueve o revisa tu plan en Google AI Studio."
                 ) from last_exc
-            if "503" in msg or "UNAVAILABLE" in msg:
+            if "503" in msg or "UNAVAILABLE" in msg or "504" in msg or "DEADLINE_EXCEEDED" in msg:
                 raise RuntimeError(
-                    "Los servidores de voz de Gemini están saturados (503). Intenta en unos segundos."
+                    "Los servidores de voz de Gemini están saturados o tardaron demasiado (503/504). Intenta de nuevo."
                 ) from last_exc
             if last_exc is not None:
                 raise last_exc

@@ -72,6 +72,8 @@
   let micStream = null;
   let isRecording = false;
   let isPlayingAudio = false;
+  let playbackGeneration = 0;
+  let lastPlayedTurnId = null;
   let activeSource = null;
   let activeAnalyser = null;
   let activeScriptNode = null;
@@ -305,6 +307,7 @@
   }
 
   function stopBrowserPlayback(notifyServer = true) {
+    playbackGeneration++;
     cancelAnimationFrame(levelRafId);
     levelRafId = null;
     if (activeSource) {
@@ -327,11 +330,23 @@
     }
   }
 
-  async function playBrowserAudio(audioB64) {
+  async function playBrowserAudio(audioB64, turnId = null) {
+    if (turnId && turnId === lastPlayedTurnId) {
+      return;
+    }
+    if (turnId) {
+      lastPlayedTurnId = turnId;
+    }
+
+    stopBrowserPlayback(false);
+    const myGen = playbackGeneration;
+
     try {
-      stopBrowserPlayback(false);
       const ctxAudio = ensureAudioContext();
       const buffer = await ctxAudio.decodeAudioData(base64ToArrayBuffer(audioB64));
+      if (myGen !== playbackGeneration) {
+        return;
+      }
 
       const source = ctxAudio.createBufferSource();
       source.buffer = buffer;
@@ -384,6 +399,15 @@
   }
 
   function connectWebSocket() {
+    clearTimeout(reconnectTimer);
+    if (ws) {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        return;
+      }
+      ws.onclose = null;
+      try { ws.close(); } catch (_) {}
+    }
+
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${protocol}://${window.location.host}/ws`);
 
@@ -391,7 +415,7 @@
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === "speak_audio" && msg.audio_b64) {
-          playBrowserAudio(msg.audio_b64);
+          playBrowserAudio(msg.audio_b64, msg.turn_id || null);
           return;
         }
         if (msg.audio_mode) {

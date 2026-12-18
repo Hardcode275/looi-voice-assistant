@@ -32,7 +32,7 @@ class GeminiAssistant:
     ) -> None:
         self._client = genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(timeout=20000),
+            http_options=types.HttpOptions(timeout=35000),
         )
         self._model = model
         self._system_instruction = system_instruction
@@ -61,12 +61,16 @@ class GeminiAssistant:
             for token in (
                 "503",
                 "UNAVAILABLE",
+                "504",
+                "DEADLINE_EXCEEDED",
                 "429",
                 "RESOURCE_EXHAUSTED",
                 "404",
                 "NOT_FOUND",
                 "500",
                 "INTERNAL",
+                "timed out",
+                "timeout",
             )
         )
 

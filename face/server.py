@@ -70,10 +70,17 @@ class FaceHub:
     async def broadcast_event(self, payload: dict[str, Any]) -> None:
         await self._broadcast_payload(payload)
 
+    async def send_to(self, websocket: WebSocket, payload: dict[str, Any]) -> None:
+        """Envía un evento únicamente a la conexión WebSocket que lo originó."""
+        try:
+            await websocket.send_json(payload)
+        except Exception:
+            self._connections.discard(websocket)
+
 
 def create_app(
     hub: FaceHub,
-    on_action: Callable[[dict[str, Any]], Awaitable[None]],
+    on_action: Callable[[dict[str, Any], WebSocket], Awaitable[None]],
 ) -> FastAPI:
     """Crea la aplicación FastAPI con la interfaz web y el canal WebSocket."""
     app = FastAPI(title="LOOI Voice Assistant Face")
@@ -94,7 +101,7 @@ def create_app(
             while True:
                 data = await websocket.receive_json()
                 if isinstance(data, dict) and str(data.get("action", "")).strip():
-                    await on_action(data)
+                    await on_action(data, websocket)
         except WebSocketDisconnect:
             hub.disconnect(websocket)
         except Exception:
