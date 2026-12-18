@@ -1,0 +1,109 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #000000;
+  color: #00e5ff;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+#stage {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  background: #000000;
+  cursor: pointer;
+}
+
+#face-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #000000;
+}
+
+.corner-btn {
+  position: fixed;
+  top: 18px;
+  right: 20px;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 229, 255, 0.22);
+  background: rgba(0, 229, 255, 0.05);
+  color: rgba(0, 229, 255, 0.7);
+  font-size: 18px;
+  cursor: pointer;
+  opacity: 0.35;
+  transition: opacity 0.25s ease, border-color 0.25s ease, transform 0.2s ease;
+  z-index: 10;
+}
+
+.corner-btn:hover {
+  opacity: 1;
+  border-color: rgba(0, 229, 255, 0.65);
+  transform: scale(1.06);
+}
+
+#hud {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 10;
+  pointer-events: auto;
+}
+
+.talk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 229, 255, 0.22);
+  background: rgba(0, 20, 26, 0.68);
+  color: rgba(0, 229, 255, 0.85);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, opacity 0.25s ease;
+}
+
+.talk-pill:hover {
+  border-color: rgba(0, 229, 255, 0.65);
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.18);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #00e5ff;
+  box-shadow: 0 0 10px #00e5ff;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+.dot.listening {
+  animation: pulse-dot 0.9s ease-in-out infinite;
+}
+
+@keyframes pulse-dot {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scale(1.6);
+    opacity: 1;
+  }
+}

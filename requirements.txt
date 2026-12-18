@@ -1,0 +1,10 @@
+google-genai==3.11.1
+fastapi==0.168.2
+uvicorn[standard]==0.58.0
+websockets==17.4
+sounddevice==0.5.6
+soundfile==0.14.0
+numpy==2.5.5
+SpeechRecognition==3.18.0
+edge-tts==7.4.2
+python-dotenv==1.2.4

@@ -1,0 +1,56 @@
+"""Configuración centralizada del asistente de voz tipo LOOI."""
+
+from dataclasses import dataclass
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+DEFAULT_SYSTEM_INSTRUCTION = (
+    "Eres Lumi, un pequeño asistente robótico de escritorio amigable, expresivo y cercano. "
+    "Responde siempre en español con un tono natural, cálido y directo. "
+    "Tus respuestas se escucharán en voz alta, así que mantenlas breves (máximo 2 o 3 oraciones cortas). "
+    "No uses listas con viñetas, encabezados, markdown, asteriscos ni emojis."
+)
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Parámetros de ejecución cargados desde variables de entorno."""
+
+    gemini_api_key: str
+    gemini_model: str = "gemini-3.1-flash-lite"
+    stt_language: str = "es-MX"
+    tts_provider: str = "gemini"
+    gemini_tts_model: str = "gemini-3.8-flash-tts"
+    gemini_tts_voice: str = "Nova"
+    tts_voice: str = "es-MX-JorgeNeural"
+    sample_rate: int = 16000
+    silence_threshold: float = 0.015
+    silence_duration: float = 1.25
+    max_record_seconds: float = 12.0
+    host: str = "0.0.0.0"
+    port: int = 8000
+    system_instruction: str = DEFAULT_SYSTEM_INSTRUCTION
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError(
+                "No se encontró la variable de entorno GEMINI_API_KEY. "
+                "Configúrala en PowerShell ($env:GEMINI_API_KEY='tu_clave') o en un archivo .env."
+            )
+
+        return cls(
+            gemini_api_key=api_key,
+            gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip(),
+            stt_language=os.getenv("STT_LANGUAGE", "es-MX").strip(),
+            tts_provider=os.getenv("TTS_PROVIDER", "gemini").strip().lower(),
+            gemini_tts_model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts").strip(),
+            gemini_tts_voice=os.getenv("GEMINI_TTS_VOICE", "Nova").strip(),
+            tts_voice=os.getenv("TTS_VOICE", "es-MX-JorgeNeural").strip(),
+            host=os.getenv("HOST", "0.0.0.0").strip(),
+            port=int(os.getenv("PORT", "8000")),
+        )

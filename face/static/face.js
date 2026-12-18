@@ -1,0 +1,647 @@
+(() => {
+  const canvas = document.getElementById("face-canvas");
+  const ctx = canvas.getContext("2d");
+  const stage = document.getElementById("stage");
+  const talkBtn = document.getElementById("talk-btn");
+  const statusLabel = document.getElementById("status-label");
+  const stateDot = document.getElementById("state-dot");
+  const fullscreenBtn = document.getElementById("fullscreen-btn");
+
+  const CYAN = "#00E5FF";
+  const BG = "#000000";
+
+  const remote = {
+    state: "idle", // idle | listening | thinking | speaking
+    level: 0,
+    statusText: "Pulsa Espacio o toca para hablar",
+  };
+
+  // Parámetros animados suavizados por interpolación
+  const anim = {
+    eyeScaleX: 1,
+    eyeScaleY: 1,
+    eyeArch: 0,       // 0 = normal redondeado, 1 = sonrisa alegre
+    gazeX: 0,
+    gazeY: 0,
+    blinkL: 0,        // 0 = abierto, 1 = cerrado
+    blinkR: 0,
+    mouthOpen: 0,     // 0 = cerrada, 1 = abierta
+    mouthSmile: 0.28, // curvatura de sonrisa
+    glow: 1,
+    listenPulse: 0,
+    thinkPulse: 0,
+    speakPulse: 0,
+    cheekGlow: 0,
+  };
+
+  // Partículas ambientales cian (pre-asignadas para 60 FPS sin basura en memoria)
+  const particles = Array.from({ length: 28 }, (_, i) => ({
+    angle: (i / 28) * Math.PI * 2,
+    radiusFactor: 0.95 + Math.random() * 0.65,
+    speed: 0.14 + Math.random() * 0.24,
+    size: 2.0 + Math.random() * 2.8,
+    alpha: 0.35 + Math.random() * 0.50,
+    phase: Math.random() * Math.PI * 2,
+  }));
+
+  // Ondas expansivas al cambiar de estado o al detectar voz
+  const ripples = [];
+
+  // Temporizadores orgánicos (parpadeo aleatorio, guiño ocasional y micro-miradas)
+  let nextBlinkAt = performance.now() + 2400;
+  let blinkPhase = 0;
+  let blinkMode = "both"; // both | wink_right
+  let doubleBlinkQueued = false;
+  let nextGazeAt = performance.now() + 1800;
+  let idleTargetGazeX = 0;
+  let idleTargetGazeY = 0;
+  let nextRippleAt = 0;
+  let lastTime = performance.now();
+
+  let ws = null;
+  let reconnectTimer = null;
+
+  function resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.floor(window.innerWidth * dpr);
+    canvas.height = Math.floor(window.innerHeight * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  window.addEventListener("resize", resizeCanvas);
+  resizeCanvas();
+
+  function spawnRipple(strength = 1) {
+    if (ripples.length > 6) ripples.shift();
+    ripples.push({ progress: 0, strength });
+  }
+
+  function connectWebSocket() {
+    const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${protocol}://${window.location.host}/ws`);
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.state && msg.state !== remote.state) {
+          remote.state = msg.state;
+          spawnRipple(1.2);
+        }
+        if (typeof msg.level === "number") remote.level = msg.level;
+        if (msg.status_text) remote.statusText = msg.status_text;
+        updateHud();
+      } catch (err) {
+        console.error("Mensaje WS inválido:", err);
+      }
+    };
+
+    ws.onclose = () => {
+      statusLabel.textContent = "Reconectando con el asistente...";
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(connectWebSocket, 1500);
+    };
+  }
+
+  function sendAction(action) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ action }));
+    }
+  }
+
+  function updateHud() {
+    statusLabel.textContent = remote.statusText;
+    stateDot.classList.toggle("listening", remote.state === "listening");
+  }
+
+  function triggerInteraction() {
+    if (remote.state === "speaking") {
+      sendAction("interrupt");
+    } else {
+      sendAction("toggle_listen");
+    }
+  }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    } else {
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  window.addEventListener("keydown", (event) => {
+    if (event.code === "Space") {
+      event.preventDefault();
+      if (!event.repeat) {
+        triggerInteraction();
+      }
+    } else if (event.key === "f" || event.key === "F") {
+      toggleFullscreen();
+    } else if ((event.key === "r" || event.key === "R") && remote.state === "idle") {
+      sendAction("reset");
+    } else if (event.code === "Escape" && remote.state === "speaking") {
+      sendAction("interrupt");
+    }
+  });
+
+  stage.addEventListener("click", (event) => {
+    if (event.target === fullscreenBtn) return;
+    triggerInteraction();
+  });
+
+  talkBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    triggerInteraction();
+  });
+
+  fullscreenBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleFullscreen();
+  });
+
+  function lerp(current, target, factor) {
+    return current + (target - current) * Math.min(1, factor);
+  }
+
+  function updateOrganicTimers(now, dt) {
+    // Parpadeo natural aleatorio y guiño simpático ocasional en reposo
+    if (blinkPhase === 0 && now >= nextBlinkAt) {
+      blinkPhase = 0.001;
+      blinkMode = remote.state === "idle" && Math.random() < 0.14 ? "wink_right" : "both";
+      doubleBlinkQueued = blinkMode === "both" && Math.random() < 0.22;
+    }
+
+    if (blinkPhase > 0) {
+      blinkPhase += dt * 7.6;
+      if (blinkPhase >= 2) {
+        blinkPhase = 0;
+        anim.blinkL = 0;
+        anim.blinkR = 0;
+        if (doubleBlinkQueued) {
+          doubleBlinkQueued = false;
+          nextBlinkAt = now + 130;
+        } else {
+          nextBlinkAt = now + 2200 + Math.random() * 3400;
+        }
+      } else {
+        const val = blinkPhase <= 1 ? blinkPhase : 2 - blinkPhase;
+        anim.blinkL = blinkMode === "wink_right" ? 0 : val;
+        anim.blinkR = val;
+      }
+    }
+
+    // Mirada sutil en reposo
+    if (now >= nextGazeAt) {
+      nextGazeAt = now + 1700 + Math.random() * 2500;
+      if (Math.random() < 0.35) {
+        idleTargetGazeX = 0;
+        idleTargetGazeY = 0;
+      } else {
+        idleTargetGazeX = (Math.random() - 0.5) * 20;
+        idleTargetGazeY = (Math.random() - 0.5) * 11;
+      }
+    }
+
+    // Ondas suaves periódicas al escuchar
+    if (remote.state === "listening" && now >= nextRippleAt) {
+      nextRippleAt = now + 780;
+      spawnRipple(0.65 + remote.level * 0.65);
+    }
+
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      ripples[i].progress += dt * 0.95;
+      if (ripples[i].progress >= 1) {
+        ripples.splice(i, 1);
+      }
+    }
+  }
+
+  function updateTargets(now, dt) {
+    let targetScaleX = 1.0;
+    let targetScaleY = 1.0;
+    let targetArch = 0.0;
+    let targetGazeX = 0.0;
+    let targetGazeY = 0.0;
+    let targetMouthOpen = 0.0;
+    let targetMouthSmile = 0.28;
+    let targetGlow = 1.0;
+    let targetListenPulse = 0.0;
+    let targetThinkPulse = 0.0;
+    let targetSpeakPulse = 0.0;
+    let targetCheekGlow = 0.18;
+
+    if (remote.state === "idle") {
+      targetGazeX = idleTargetGazeX;
+      targetGazeY = idleTargetGazeY;
+      targetMouthSmile = 0.30 + Math.sin(now * 0.0014) * 0.06;
+      targetGlow = 0.95 + Math.sin(now * 0.002) * 0.1;
+      targetCheekGlow = 0.22;
+    } else if (remote.state === "listening") {
+      const boost = remote.level * 0.09;
+      targetScaleX = 1.08 + boost;
+      targetScaleY = 1.14 + boost;
+      targetGazeX = 0;
+      targetGazeY = -4;
+      targetMouthSmile = 0.14;
+      targetGlow = 1.25 + remote.level * 0.5;
+      targetListenPulse = 0.65 + remote.level * 0.35;
+      targetCheekGlow = 0.35 + remote.level * 0.25;
+    } else if (remote.state === "thinking") {
+      const wave = Math.sin(now * 0.0032);
+      targetScaleX = 0.96;
+      targetScaleY = 0.85 + Math.sin(now * 0.006) * 0.06;
+      targetGazeX = wave * 24;
+      targetGazeY = -15 + Math.cos(now * 0.004) * 4;
+      targetMouthSmile = 0.0;
+      targetGlow = 0.92 + Math.sin(now * 0.008) * 0.28;
+      targetThinkPulse = 1.0;
+      targetCheekGlow = 0.1;
+    } else if (remote.state === "speaking") {
+      targetScaleX = 1.03 + remote.level * 0.04;
+      targetScaleY = 0.99;
+      targetArch = 0.56 + remote.level * 0.38;
+      targetGazeX = Math.sin(now * 0.0024) * 6;
+      targetGazeY = -2;
+      targetMouthOpen = Math.max(0.06, Math.min(1.0, remote.level * 1.18));
+      targetMouthSmile = 0.48;
+      targetGlow = 1.18 + remote.level * 0.45;
+      targetSpeakPulse = 0.55 + remote.level * 0.45;
+      targetCheekGlow = 0.55 + remote.level * 0.45;
+    }
+
+    anim.eyeScaleX = lerp(anim.eyeScaleX, targetScaleX, dt * 8);
+    anim.eyeScaleY = lerp(anim.eyeScaleY, targetScaleY, dt * 8);
+    anim.eyeArch = lerp(anim.eyeArch, targetArch, dt * 7);
+    anim.gazeX = lerp(anim.gazeX, targetGazeX, dt * 5.5);
+    anim.gazeY = lerp(anim.gazeY, targetGazeY, dt * 5.5);
+    anim.mouthOpen = lerp(anim.mouthOpen, targetMouthOpen, dt * 18);
+    anim.mouthSmile = lerp(anim.mouthSmile, targetMouthSmile, dt * 8);
+    anim.glow = lerp(anim.glow, targetGlow, dt * 8);
+    anim.listenPulse = lerp(anim.listenPulse, targetListenPulse, dt * 10);
+    anim.thinkPulse = lerp(anim.thinkPulse, targetThinkPulse, dt * 7);
+    anim.speakPulse = lerp(anim.speakPulse, targetSpeakPulse, dt * 10);
+    anim.cheekGlow = lerp(anim.cheekGlow, targetCheekGlow, dt * 6);
+  }
+
+  function drawAmbientAura(cx, cy, baseScale, now) {
+    const auraR = (310 + remote.level * 52) * baseScale;
+    const pulse = 0.13 + Math.sin(now * 0.0022) * 0.025 + (anim.listenPulse + anim.speakPulse) * 0.06;
+    const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, auraR);
+    grad.addColorStop(0, `rgba(0, 229, 255, ${pulse})`);
+    grad.addColorStop(0.55, `rgba(0, 229, 255, ${pulse * 0.38})`);
+    grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+
+    ctx.save();
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Marco visor sutil estilo robot LOOI con rotación suave
+    const visorRx = 275 * baseScale;
+    const visorRy = 195 * baseScale;
+    ctx.strokeStyle = `rgba(0, 229, 255, ${0.14 + (anim.listenPulse + anim.speakPulse) * 0.16})`;
+    ctx.lineWidth = Math.max(1.2, 1.8 * baseScale);
+    ctx.setLineDash([14 * baseScale, 10 * baseScale]);
+    ctx.lineDashOffset = -now * 0.015;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 12 * baseScale, visorRx, visorRy, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawParticles(cx, cy, baseScale, now, dt) {
+    ctx.save();
+    const speedMult =
+      remote.state === "thinking" ? 2.4 : remote.state === "speaking" ? 1.8 : 0.7;
+
+    for (const p of particles) {
+      p.angle += p.speed * speedMult * dt;
+      const radialWave = Math.sin(now * 0.0018 + p.phase) * 20 * baseScale;
+      const speakExpand = anim.speakPulse * remote.level * 38 * baseScale;
+      const r = (245 * p.radiusFactor) * baseScale + radialWave + speakExpand;
+
+      const px = cx + Math.cos(p.angle) * r * 1.28;
+      const py = cy + Math.sin(p.angle) * r * 0.88;
+      const alpha = p.alpha * (0.65 + 0.35 * Math.sin(now * 0.003 + p.phase));
+
+      ctx.fillStyle = `rgba(0, 229, 255, ${alpha})`;
+      ctx.shadowColor = CYAN;
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.arc(px, py, p.size * baseScale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawRipples(cx, cy, baseScale) {
+    if (ripples.length === 0) return;
+    ctx.save();
+    for (const rip of ripples) {
+      const r = (165 + rip.progress * 155 * rip.strength) * baseScale;
+      const alpha = (1 - rip.progress) * 0.34 * rip.strength;
+      ctx.strokeStyle = `rgba(0, 229, 255, ${alpha})`;
+      ctx.lineWidth = Math.max(1.2, (2.6 - rip.progress * 1.6) * baseScale);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, r * 1.26, r * 0.86, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawSideArcs(cx, cy, baseScale, now) {
+    const active = Math.max(anim.listenPulse, anim.speakPulse);
+    if (active < 0.04) return;
+
+    ctx.save();
+    ctx.strokeStyle = CYAN;
+    ctx.shadowColor = CYAN;
+    ctx.shadowBlur = 16;
+    ctx.lineCap = "round";
+
+    const levelBoost = remote.level * 26 * baseScale;
+    const baseDist = 235 * baseScale + levelBoost;
+    const alpha = Math.min(0.7, active * (0.35 + remote.level * 0.55));
+
+    for (let layer = 0; layer < 2; layer++) {
+      const dist = baseDist + layer * 20 * baseScale;
+      const arcSpan = (0.38 - layer * 0.1) + Math.sin(now * 0.01 + layer) * 0.04;
+      ctx.globalAlpha = alpha * (1 - layer * 0.42);
+      ctx.lineWidth = Math.max(2, (3.2 - layer) * baseScale);
+
+      // Arco izquierdo
+      ctx.beginPath();
+      ctx.arc(cx - dist * 0.35, cy, dist * 0.72, Math.PI - arcSpan, Math.PI + arcSpan);
+      ctx.stroke();
+
+      // Arco derecho
+      ctx.beginPath();
+      ctx.arc(cx + dist * 0.35, cy, dist * 0.72, -arcSpan, arcSpan);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawRoundedEye(cx, cy, w, h, radius, blinkAmount, archAmount, glowScale, now) {
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    const effectiveH = Math.max(6, h * (1 - blinkAmount * 0.94));
+    const r = Math.min(radius, w / 2, effectiveH / 2);
+
+    ctx.shadowColor = CYAN;
+    ctx.shadowBlur = 32 * glowScale;
+    ctx.fillStyle = CYAN;
+
+    // Forma base del ojo redondeado tipo LOOI
+    ctx.beginPath();
+    ctx.roundRect(-w / 2, -effectiveH / 2, w, effectiveH, r);
+    ctx.fill();
+
+    // Recorte y efectos internos dentro del ojo
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(-w / 2, -effectiveH / 2, w, effectiveH, r);
+    ctx.clip();
+
+    // Brillo interior tipo cristal OLED que sigue levemente la mirada
+    ctx.shadowBlur = 0;
+    const specX = -w * 0.16 + anim.gazeX * 0.35;
+    const specY = -effectiveH * 0.22 + anim.gazeY * 0.35;
+    const grad = ctx.createRadialGradient(
+      specX,
+      specY,
+      w * 0.04,
+      0,
+      0,
+      Math.max(w, effectiveH) * 0.78
+    );
+    grad.addColorStop(0, "rgba(255, 255, 255, 0.34)");
+    grad.addColorStop(0.45, "rgba(0, 229, 255, 0.06)");
+    grad.addColorStop(1, "rgba(0, 120, 165, 0.24)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(-w / 2, -effectiveH / 2, w, effectiveH);
+
+    // Reflejo especular nítido superior
+    if (effectiveH > 30) {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.42)";
+      ctx.beginPath();
+      ctx.ellipse(
+        -w * 0.21 + anim.gazeX * 0.25,
+        -effectiveH * 0.26 + anim.gazeY * 0.25,
+        w * 0.11,
+        Math.max(3, effectiveH * 0.075),
+        -0.35,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+    }
+
+    // Sutiles líneas de escaneo OLED
+    ctx.fillStyle = "rgba(0, 18, 28, 0.08)";
+    for (let y = -effectiveH / 2; y < effectiveH / 2; y += 5) {
+      ctx.fillRect(-w / 2, y, w, 1.5);
+    }
+
+    // Barrido holográfico suave mientras piensa
+    if (anim.thinkPulse > 0.05) {
+      const scanY = ((now * 0.12) % (effectiveH + 40)) - effectiveH / 2 - 20;
+      const scanGrad = ctx.createLinearGradient(0, scanY - 16, 0, scanY + 16);
+      scanGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
+      scanGrad.addColorStop(0.5, `rgba(255, 255, 255, ${0.32 * anim.thinkPulse})`);
+      scanGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+      ctx.fillStyle = scanGrad;
+      ctx.fillRect(-w / 2, scanY - 16, w, 32);
+    }
+
+    ctx.restore();
+
+    // Recorte inferior curvo sutil cuando sonríe al hablar ("happy eyes")
+    if (archAmount > 0.05 && effectiveH > 26) {
+      const cutLift = archAmount * effectiveH * 0.28;
+      ctx.fillStyle = BG;
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.56, effectiveH * 0.55);
+      ctx.quadraticCurveTo(0, effectiveH * 0.55 - cutLift * 1.9, w * 0.56, effectiveH * 0.55);
+      ctx.lineTo(w * 0.56, effectiveH * 0.78);
+      ctx.lineTo(-w * 0.56, effectiveH * 0.78);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawCheekAccents(leftEyeX, rightEyeX, eyeY, baseScale) {
+    if (anim.cheekGlow < 0.04) return;
+    ctx.save();
+    const y = eyeY + 86 * baseScale;
+    const offset = 38 * baseScale;
+    ctx.strokeStyle = CYAN;
+    ctx.shadowColor = CYAN;
+    ctx.shadowBlur = 12;
+    ctx.lineCap = "round";
+    ctx.lineWidth = Math.max(2.2, 3.0 * baseScale);
+    ctx.globalAlpha = Math.max(0.32, anim.cheekGlow * 0.75);
+
+    for (const cx of [leftEyeX - offset, rightEyeX + offset]) {
+      for (let i = -1; i <= 1; i += 2) {
+        ctx.beginPath();
+        ctx.moveTo(cx + i * 7 * baseScale - 4 * baseScale, y + 4 * baseScale);
+        ctx.lineTo(cx + i * 7 * baseScale + 2 * baseScale, y - 4 * baseScale);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawThinkingDots(cx, cy, baseScale, now) {
+    if (anim.thinkPulse < 0.04) return;
+    ctx.save();
+    ctx.fillStyle = CYAN;
+    ctx.shadowColor = CYAN;
+    ctx.shadowBlur = 14;
+    const spacing = 18 * baseScale;
+
+    for (let i = -1; i <= 1; i++) {
+      const bounce = Math.sin(now * 0.009 - i * 0.9);
+      const r = (3.5 + Math.max(0, bounce) * 2.5) * baseScale;
+      ctx.globalAlpha = anim.thinkPulse * (0.4 + Math.max(0, bounce) * 0.6);
+      ctx.beginPath();
+      ctx.arc(cx + i * spacing, cy - Math.max(0, bounce) * 5 * baseScale, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawListeningIndicator(cx, cy, baseScale, now) {
+    if (anim.listenPulse < 0.03) return;
+    ctx.save();
+    const alpha = Math.min(0.9, anim.listenPulse * 0.9);
+    const barCount = 7;
+    const spacing = 11 * baseScale;
+    const startX = cx - ((barCount - 1) * spacing) / 2;
+
+    ctx.fillStyle = CYAN;
+    ctx.shadowColor = CYAN;
+    ctx.shadowBlur = 14;
+    ctx.globalAlpha = alpha;
+
+    for (let i = 0; i < barCount; i++) {
+      const distCenter = 1 - Math.abs(i - (barCount - 1) / 2) / 3.5;
+      const wave = 0.35 + 0.65 * Math.abs(Math.sin(now * 0.01 + i * 0.85));
+      const amp = (4 + remote.level * 22 * wave * distCenter) * baseScale;
+      const bx = startX + i * spacing;
+      ctx.beginPath();
+      ctx.roundRect(bx - 2.1 * baseScale, cy - amp / 2, 4.2 * baseScale, amp, 3);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawMouth(cx, cy, baseScale) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.strokeStyle = CYAN;
+    ctx.fillStyle = CYAN;
+    ctx.shadowColor = CYAN;
+    ctx.shadowBlur = 20 * anim.glow;
+    ctx.lineCap = "round";
+
+    const mouthW = (46 + anim.mouthOpen * 20) * baseScale;
+    const openH = anim.mouthOpen * 30 * baseScale;
+
+    if (openH < 4) {
+      const curve = anim.mouthSmile * 14 * baseScale;
+      ctx.lineWidth = Math.max(4, 5.2 * baseScale);
+      ctx.beginPath();
+      ctx.moveTo(-mouthW / 2, 0);
+      ctx.quadraticCurveTo(0, curve, mouthW / 2, 0);
+      ctx.stroke();
+    } else {
+      const pillH = Math.max(7 * baseScale, openH);
+      const r = Math.min(mouthW / 2, pillH / 2);
+      ctx.beginPath();
+      ctx.roundRect(-mouthW / 2, -pillH / 2 + 4 * baseScale, mouthW, pillH, r);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function render(now) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+
+    updateOrganicTimers(now, dt);
+    updateTargets(now, dt);
+
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+
+    // Fondo negro puro (#000000)
+    ctx.fillStyle = BG;
+    ctx.fillRect(0, 0, w, h);
+
+    const minDim = Math.min(w, h);
+    const baseScale = Math.max(0.55, Math.min(1.85, minDim / 560));
+
+    const centerX = w / 2;
+    const centerY = h / 2 - 12 * baseScale;
+
+    drawAmbientAura(centerX, centerY, baseScale, now);
+    drawParticles(centerX, centerY, baseScale, now, dt);
+    drawRipples(centerX, centerY, baseScale);
+    drawSideArcs(centerX, centerY, baseScale, now);
+
+    const eyeW = 108 * baseScale * anim.eyeScaleX;
+    const eyeH = 132 * baseScale * anim.eyeScaleY;
+    const eyeRadius = 44 * baseScale;
+    const eyeOffsetX = 92 * baseScale;
+
+    const faceCenterX = w / 2 + anim.gazeX * baseScale;
+    const faceCenterY = h / 2 - 18 * baseScale + anim.gazeY * baseScale;
+    const leftEyeX = faceCenterX - eyeOffsetX;
+    const rightEyeX = faceCenterX + eyeOffsetX;
+
+    drawRoundedEye(
+      leftEyeX,
+      faceCenterY,
+      eyeW,
+      eyeH,
+      eyeRadius,
+      anim.blinkL,
+      anim.eyeArch,
+      anim.glow,
+      now
+    );
+
+    drawRoundedEye(
+      rightEyeX,
+      faceCenterY,
+      eyeW,
+      eyeH,
+      eyeRadius,
+      anim.blinkR,
+      anim.eyeArch,
+      anim.glow,
+      now
+    );
+
+    drawCheekAccents(leftEyeX, rightEyeX, faceCenterY, baseScale);
+
+    const mouthX = w / 2 + anim.gazeX * 0.45 * baseScale;
+    const mouthY = h / 2 + 108 * baseScale + anim.gazeY * 0.35 * baseScale;
+    drawMouth(mouthX, mouthY, baseScale);
+
+    drawListeningIndicator(w / 2, mouthY + 46 * baseScale, baseScale, now);
+    drawThinkingDots(w / 2, mouthY + 42 * baseScale, baseScale, now);
+
+    requestAnimationFrame(render);
+  }
+
+  connectWebSocket();
+  requestAnimationFrame(render);
+})();

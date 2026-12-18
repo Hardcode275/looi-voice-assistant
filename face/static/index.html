@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Lumi — Asistente Visual</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <main id="stage" aria-label="Rostro del asistente">
+    <canvas id="face-canvas"></canvas>
+
+    <button id="fullscreen-btn" class="corner-btn" title="Pantalla completa (F)" aria-label="Pantalla completa">
+      ⛶
+    </button>
+
+    <div id="hud">
+      <button id="talk-btn" class="talk-pill" type="button">
+        <span class="dot" id="state-dot"></span>
+        <span id="status-label">Pulsa Espacio o toca para hablar</span>
+      </button>
+    </div>
+  </main>
+
+  <script src="/static/face.js"></script>
+</body>
+</html>
