@@ -119,6 +119,7 @@ class AssistantOrchestrator:
             gemini_api_key=settings.gemini_api_key,
             gemini_tts_model=settings.gemini_tts_model,
             gemini_tts_voice=settings.gemini_tts_voice,
+            gemini_tts_style=settings.gemini_tts_style,
         )
         self.llm = GeminiAssistant(
             api_key=settings.gemini_api_key,
@@ -249,7 +250,7 @@ class AssistantOrchestrator:
 
             time_context = _format_user_time(tz_name, utc_offset_minutes)
             reply = await self.llm.ask(user_text, time_context=time_context)
-            print(f"[Lumi]: {reply}")
+            print(f"[Chuzy]: {reply}")
 
             audio_bytes, mime_type = await self.tts.synthesize(reply)
             if not audio_bytes:
@@ -310,7 +311,7 @@ class AssistantOrchestrator:
             await self.hub.set_state("thinking", 0.0, "Pensando...")
 
             reply = await self.llm.ask(user_text, time_context=_format_user_time())
-            print(f"[Lumi]: {reply}")
+            print(f"[Chuzy]: {reply}")
 
             self._stop_event.clear()
             await self.hub.set_state("speaking", 0.0, "Hablando...")
@@ -348,7 +349,7 @@ async def async_main(open_browser: bool) -> None:
     lan_url = f"http://{_get_local_ip()}:{settings.port}"
 
     print("=" * 56)
-    print("  Lumi — Asistente de Voz LOOI con Gemini")
+    print("  Chuzy — Asistente de Voz LOOI con Gemini")
     print(f"  Modo de audio   : {orchestrator.audio_mode}")
     print(f"  PC (Windows 11) : {local_url}")
     print(f"  Red local/Móvil : {lan_url}")

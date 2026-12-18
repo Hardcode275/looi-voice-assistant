@@ -8,10 +8,15 @@ load_dotenv()
 
 
 DEFAULT_SYSTEM_INSTRUCTION = (
-    "Eres Lumi, un pequeño asistente robótico de escritorio amigable, expresivo y cercano. "
-    "Responde siempre en español con un tono natural, cálido y directo. "
+    "Eres Chuzy, un pequeño robot asistente de escritorio súper amigable, curioso e ingenioso, "
+    "con la energía alegre de un niño pequeño muy inteligente. "
+    "Responde siempre en español con un tono natural, cálido y entusiasta. "
     "Tus respuestas se escucharán en voz alta, así que mantenlas breves (máximo 2 o 3 oraciones cortas). "
     "No uses listas con viñetas, encabezados, markdown, asteriscos ni emojis."
+)
+
+DEFAULT_GEMINI_TTS_STYLE = (
+    "friendly, cheerful, bright, curious, energetic, speaking in natural Spanish like a smart young boy"
 )
 
 
@@ -24,7 +29,8 @@ class Settings:
     stt_language: str = "es-MX"
     tts_provider: str = "gemini"
     gemini_tts_model: str = "gemini-3.8-flash-tts"
-    gemini_tts_voice: str = "Nova"
+    gemini_tts_voice: str = "Puck"
+    gemini_tts_style: str = DEFAULT_GEMINI_TTS_STYLE
     tts_voice: str = "es-MX-JorgeNeural"
     sample_rate: int = 16000
     silence_threshold: float = 0.015
@@ -50,7 +56,8 @@ class Settings:
             stt_language=os.getenv("STT_LANGUAGE", "es-MX").strip(),
             tts_provider="gemini",
             gemini_tts_model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts").strip(),
-            gemini_tts_voice="Nova",
+            gemini_tts_voice=os.getenv("GEMINI_TTS_VOICE", "Puck").strip(),
+            gemini_tts_style=os.getenv("GEMINI_TTS_STYLE", DEFAULT_GEMINI_TTS_STYLE).strip(),
             tts_voice=os.getenv("TTS_VOICE", "es-MX-JorgeNeural").strip(),
             host=os.getenv("HOST", "0.0.0.0").strip(),
             port=int(os.getenv("PORT", "8000")),

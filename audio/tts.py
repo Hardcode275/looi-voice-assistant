@@ -1,6 +1,7 @@
 """Síntesis de voz fija con Gemini TTS (voz Nova) y lip-sync RMS."""
 
 import asyncio
+import base64
 import io
 import re
 import threading
@@ -31,12 +32,14 @@ class TextToSpeechPlayer:
         provider: str = "gemini",
         gemini_api_key: str = "",
         gemini_tts_model: str = "gemini-3.8-flash-tts",
-        gemini_tts_voice: str = "Nova",
+        gemini_tts_voice: str = "Puck",
+        gemini_tts_style: str = "",
     ) -> None:
         self.voice = voice
         self.provider = provider
         self.gemini_tts_model = gemini_tts_model
         self.gemini_tts_voice = gemini_tts_voice
+        self.gemini_tts_style = gemini_tts_style
         self._genai_client = (
             genai.Client(
                 api_key=gemini_api_key,
@@ -57,7 +60,47 @@ class TextToSpeechPlayer:
             raise RuntimeError("No hay cliente de Gemini configurado para TTS.")
 
         target_model = (model or self.gemini_tts_model).strip()
-        voice_name = (self.gemini_tts_voice or "Nova").strip() or "Nova"
+        voice_name = (self.gemini_tts_voice or "Puck").strip() or "Puck"
+
+        # En gemini-3.8-flash-tts usamos Interactions API para aplicar speech_metadata.style
+        if self.gemini_tts_style and target_model.startswith("gemini-3.8"):
+            try:
+                interaction = self._genai_client.interactions.create(
+                    model=target_model,
+                    input=[
+                        {
+                            "type": "user_input",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": text,
+                                    "annotations": [
+                                        {
+                                            "type": "speech_metadata",
+                                            "style": self.gemini_tts_style,
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                    response_format={"type": "audio"},
+                    generation_config={"speech_config": [{"voice": voice_name}]},
+                )
+                output_audio = getattr(interaction, "output_audio", None)
+                if output_audio and output_audio.data:
+                    raw_data = output_audio.data
+                    audio_bytes = (
+                        base64.b64decode(raw_data)
+                        if isinstance(raw_data, str)
+                        else bytes(raw_data)
+                    )
+                    return audio_bytes, (getattr(output_audio, "mime_type", None) or "audio/wav")
+            except Exception as exc:
+                msg = str(exc)
+                if any(t in msg for t in ("RESOURCE_EXHAUSTED", "429", "503", "UNAVAILABLE", "504", "DEADLINE_EXCEEDED")):
+                    raise
+
         config = types.GenerateContentConfig(
             response_modalities=["AUDIO"],
             temperature=0.0,
@@ -152,7 +195,7 @@ class TextToSpeechPlayer:
         if not text.strip():
             return b"", "audio/wav"
 
-        voice_name = (self.gemini_tts_voice or "Nova").strip() or "Nova"
+        voice_name = (self.gemini_tts_voice or "Puck").strip() or "Puck"
         candidate_models: list[str] = []
         for m in (self.gemini_tts_model, *self.FALLBACK_GEMINI_TTS_MODELS):
             if m and m not in candidate_models:
@@ -207,7 +250,7 @@ class TextToSpeechPlayer:
             msg = str(last_exc or "")
             if "RESOURCE_EXHAUSTED" in msg or "429" in msg:
                 raise RuntimeError(
-                    "Se alcanzó la cuota de Gemini TTS (voz Nova). "
+                    f"Se alcanzó la cuota de Gemini TTS (voz {voice_name}). "
                     "Espera a que se renueve o revisa tu plan en Google AI Studio."
                 ) from last_exc
             if "503" in msg or "UNAVAILABLE" in msg or "504" in msg or "DEADLINE_EXCEEDED" in msg:
