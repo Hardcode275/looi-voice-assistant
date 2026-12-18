@@ -72,10 +72,20 @@ class UserStore:
 
     def __init__(self, db_path: str = "data/chuzy.db", default_voice: str = "Orus") -> None:
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.default_voice = default_voice if default_voice in ALLOWED_VOICES else "Orus"
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        try:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        except OSError as exc:
+            fallback_path = Path("data/chuzy.db")
+            print(
+                f"[DB] No se pudo abrir {self.db_path} ({exc}); usando {fallback_path}.",
+                flush=True,
+            )
+            fallback_path.parent.mkdir(parents=True, exist_ok=True)
+            self.db_path = fallback_path
+            self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 
