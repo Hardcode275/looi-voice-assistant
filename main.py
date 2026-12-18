@@ -3,12 +3,14 @@
 import argparse
 import asyncio
 import base64
+from datetime import datetime, timedelta, timezone
 import socket
 import threading
 import time
 from typing import Any, Optional
 import uuid
 import webbrowser
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import uvicorn
 from fastapi import WebSocket
@@ -17,6 +19,69 @@ from audio import SpeechRecognizer, TextToSpeechPlayer, is_local_audio_available
 from config import Settings
 from face import FaceHub, create_app
 from llm import GeminiAssistant
+
+
+_SPANISH_DAYS = (
+    "lunes",
+    "martes",
+    "miércoles",
+    "jueves",
+    "viernes",
+    "sábado",
+    "domingo",
+)
+_SPANISH_MONTHS = (
+    "enero",
+    "febrero",
+    "marzo",
+    "abril",
+    "mayo",
+    "junio",
+    "julio",
+    "agosto",
+    "septiembre",
+    "octubre",
+    "noviembre",
+    "diciembre",
+)
+
+
+def _format_user_time(
+    tz_name: str = "",
+    utc_offset_minutes: Optional[int] = None,
+) -> str:
+    """Devuelve fecha y hora legible en la zona horaria real del usuario."""
+    now_local: Optional[datetime] = None
+    tz_label = tz_name.strip()
+
+    if tz_label:
+        try:
+            now_local = datetime.now(ZoneInfo(tz_label))
+        except (ZoneInfoNotFoundError, ValueError):
+            now_local = None
+
+    if now_local is None and utc_offset_minutes is not None:
+        # JS getTimezoneOffset() devuelve minutos al oeste de UTC (ej. UTC-6 => +360)
+        offset = timedelta(minutes=-int(utc_offset_minutes))
+        now_local = datetime.now(timezone(offset))
+        if not tz_label:
+            hours, mins = divmod(abs(int(utc_offset_minutes)), 60)
+            sign = "-" if int(utc_offset_minutes) >= 0 else "+"
+            tz_label = f"UTC{sign}{hours:02d}:{mins:02d}"
+
+    if now_local is None:
+        now_local = datetime.now().astimezone()
+        if not tz_label:
+            tz_label = now_local.tzname() or "hora local"
+
+    day_name = _SPANISH_DAYS[now_local.weekday()]
+    month_name = _SPANISH_MONTHS[now_local.month - 1]
+    hour_12 = now_local.hour % 12 or 12
+    period = "a. m." if now_local.hour < 12 else "p. m."
+    return (
+        f"{day_name} {now_local.day} de {month_name} de {now_local.year}, "
+        f"{hour_12}:{now_local.minute:02d} {period} ({now_local.strftime('%H:%M')}, {tz_label})"
+    )
 
 
 def _get_local_ip() -> str:
@@ -100,6 +165,9 @@ class AssistantOrchestrator:
             try:
                 pcm_bytes = base64.b64decode(pcm_b64)
                 sample_rate = int(payload.get("sample_rate", self.settings.sample_rate))
+                tz_name = str(payload.get("timezone", "") or "").strip()
+                raw_offset = payload.get("utc_offset_minutes")
+                utc_offset = int(raw_offset) if raw_offset is not None else None
             except Exception:
                 await self.hub.set_state(
                     "idle",
@@ -108,7 +176,13 @@ class AssistantOrchestrator:
                 )
                 return
             self._active_task = asyncio.create_task(
-                self._run_browser_voice_turn(pcm_bytes, sample_rate, websocket)
+                self._run_browser_voice_turn(
+                    pcm_bytes,
+                    sample_rate,
+                    websocket,
+                    tz_name,
+                    utc_offset,
+                )
             )
 
         elif action == "speech_ended":
@@ -155,6 +229,8 @@ class AssistantOrchestrator:
         pcm_bytes: bytes,
         sample_rate: int,
         websocket: Optional[WebSocket] = None,
+        tz_name: str = "",
+        utc_offset_minutes: Optional[int] = None,
     ) -> None:
         try:
             await self.hub.set_state("thinking", 0.0, "Transcribiendo...")
@@ -171,7 +247,8 @@ class AssistantOrchestrator:
             print(f"\n[Tú]: {user_text}")
             await self.hub.set_state("thinking", 0.0, "Pensando...")
 
-            reply = await self.llm.ask(user_text)
+            time_context = _format_user_time(tz_name, utc_offset_minutes)
+            reply = await self.llm.ask(user_text, time_context=time_context)
             print(f"[Lumi]: {reply}")
 
             audio_bytes, mime_type = await self.tts.synthesize(reply)
@@ -232,7 +309,7 @@ class AssistantOrchestrator:
             print(f"\n[Tú]: {user_text}")
             await self.hub.set_state("thinking", 0.0, "Pensando...")
 
-            reply = await self.llm.ask(user_text)
+            reply = await self.llm.ask(user_text, time_context=_format_user_time())
             print(f"[Lumi]: {reply}")
 
             self._stop_event.clear()

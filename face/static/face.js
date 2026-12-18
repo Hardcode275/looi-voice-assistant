@@ -213,10 +213,16 @@
     updateHud();
 
     if (ws && ws.readyState === WebSocket.OPEN) {
+      let tzName = "";
+      try {
+        tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      } catch (_) {}
       ws.send(JSON.stringify({
         action: "browser_audio",
         pcm_b64: pcmB64,
         sample_rate: TARGET_SAMPLE_RATE,
+        timezone: tzName,
+        utc_offset_minutes: new Date().getTimezoneOffset(),
       }));
     }
   }

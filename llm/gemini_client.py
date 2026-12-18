@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from typing import Optional
 
 from google import genai
 from google.genai import types
@@ -38,14 +39,20 @@ class GeminiAssistant:
         self._system_instruction = system_instruction
         self._chat = self._create_chat(self._model)
 
+    def _build_config(self, extra_context: Optional[str] = None) -> types.GenerateContentConfig:
+        instruction = self._system_instruction
+        if extra_context:
+            instruction = f"{instruction}\n\n{extra_context}"
+        return types.GenerateContentConfig(
+            system_instruction=instruction,
+            temperature=0.7,
+            max_output_tokens=220,
+        )
+
     def _create_chat(self, model: str, history=None):
         return self._client.chats.create(
             model=model,
-            config=types.GenerateContentConfig(
-                system_instruction=self._system_instruction,
-                temperature=0.7,
-                max_output_tokens=220,
-            ),
+            config=self._build_config(),
             history=history,
         )
 
@@ -74,14 +81,19 @@ class GeminiAssistant:
             )
         )
 
-    async def ask(self, prompt: str) -> str:
-        """Envía el texto transcrito a Gemini con reintentos y respaldo automático."""
+    async def ask(self, prompt: str, time_context: Optional[str] = None) -> str:
+        """Envía el texto transcrito a Gemini con reintentos, respaldo y hora local."""
         candidate_models: list[str] = []
         for m in (self._model, *self.FALLBACK_MODELS):
             if m and m not in candidate_models:
                 candidate_models.append(m)
 
         history = self._chat.get_history()
+        turn_config = (
+            self._build_config(f"Fecha y hora actual del usuario: {time_context}")
+            if time_context
+            else None
+        )
         last_exc: Exception | None = None
 
         for idx, model_name in enumerate(candidate_models):
@@ -93,7 +105,9 @@ class GeminiAssistant:
                         if model_name == self._model and attempt == 0
                         else self._create_chat(model_name, history=history)
                     )
-                    response = await asyncio.to_thread(chat.send_message, prompt)
+                    response = await asyncio.to_thread(
+                        chat.send_message, prompt, config=turn_config
+                    )
                     self._chat = chat
                     if model_name != self._model:
                         print(f"[LLM] Respaldo activo: {model_name}")
