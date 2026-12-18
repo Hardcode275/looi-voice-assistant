@@ -45,15 +45,16 @@
   let pendingGreetingAudio = null;
   let thinkingWatchdogId = null;
 
-  // Wake word manos libres ("Hola Chuzy" / "Chuzy")
+  // Wake word manos libres ("Chuzy" / "Hola Chuzy")
   const BrowserSpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-  const WAKE_WORD_RE = /\b(?:hola\s+|oye\s+)?(?:chuzy|chuzi|chusi|chusy|chussy|chuzzy|chuci|chuchi|chucky|chuki|chuy|chui|chus|tusi|tuzi|suzy|susy|susi|yusi|jusi)\b/i;
+  const WAKE_WORD_RE = /\b(?:hola\s+|oye\s+|hey\s+)?(?:chuzy|chuzi|chusi|chusy|chussy|chuzzy|chuci|chuchi|chucky|chuki|choosy|choosey|chewy|juicy|sushi|suzy|susy|susi|chuy|chui|chus|tusi|tuzi|yusi|jusi)\b/i;
   let wakeEnabled = localStorage.getItem("chuzy_wake_enabled") !== "false";
   let wakeRec = null;
   let wakeRestartTimer = null;
   let wakeNeedsPermission = false;
   let wakeActive = false;
   let wakeUseVadFallback = !BrowserSpeechRec;
+  let wakeErrorStreak = 0;
   let wakeCooldownUntil = 0;
 
   // Respaldo VAD -> /ws wake_audio para navegadores sin Web Speech API
@@ -334,18 +335,18 @@
   function updateWakeUi() {
     if (!wakeToggleBtn) return;
     if (wakeNeedsPermission && wakeEnabled) {
-      wakeToggleBtn.textContent = "🎙 Toca para activar \"Hola Chuzy\"";
+      wakeToggleBtn.textContent = "🎙 Toca para activar \"Chuzy\"";
       wakeToggleBtn.classList.remove("active");
       wakeToggleBtn.classList.remove("off");
       return;
     }
     if (!wakeEnabled) {
-      wakeToggleBtn.textContent = "🎙 \"Hola Chuzy\" OFF";
+      wakeToggleBtn.textContent = "🎙 \"Chuzy\" OFF";
       wakeToggleBtn.classList.remove("active");
       wakeToggleBtn.classList.add("off");
       return;
     }
-    wakeToggleBtn.textContent = wakeActive ? "🎙 \"Hola Chuzy\" activo" : "🎙 \"Hola Chuzy\" ON";
+    wakeToggleBtn.textContent = wakeActive ? "🎙 \"Chuzy\" activo" : "🎙 \"Chuzy\" ON";
     wakeToggleBtn.classList.add("active");
     wakeToggleBtn.classList.remove("off");
   }
@@ -437,10 +438,14 @@
     if (WAKE_WORD_RE.test(text)) return true;
     const words = text.match(/[a-z]+/g) || [];
     for (const w of words) {
-      if (w.length >= 4 && (editDistance(w, "chuzy") <= 1 || editDistance(w, "chusi") <= 1)) {
+      if (w.length >= 4 && (
+        editDistance(w, "chuzy") <= 1 ||
+        editDistance(w, "chusi") <= 1 ||
+        editDistance(w, "choosy") <= 1
+      )) {
         return true;
       }
-      if (w.length >= 5 && w.startsWith("ch") && editDistance(w, "chuzy") <= 2) {
+      if (w.length >= 4 && w.startsWith("ch") && editDistance(w, "chuzy") <= 2) {
         return true;
       }
     }
@@ -464,6 +469,14 @@
     if (wakeVadActive || !shouldRunBrowserWakeWord()) return;
     try {
       const ctxAudio = ensureAudioContext();
+      if (ctxAudio.state === "suspended") {
+        try { await ctxAudio.resume(); } catch (_) {}
+      }
+      if (ctxAudio.state !== "running") {
+        wakeNeedsPermission = true;
+        updateWakeUi();
+        return;
+      }
       if (!micStream || micStream.getTracks().every((t) => t.readyState !== "live")) {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
         micStream = await navigator.mediaDevices.getUserMedia({
@@ -477,7 +490,7 @@
       wakeVadChunks = [];
       wakeVadPreRoll = [];
       wakeVadSpeaking = false;
-      wakeVadNoiseFloor = 0.01;
+      wakeVadNoiseFloor = 0.008;
       wakeVadPeak = 0;
       updateWakeUi();
 
@@ -498,7 +511,7 @@
           wakeVadPreRoll.push(int16Chunk);
           if (wakeVadPreRoll.length > maxPreRoll) wakeVadPreRoll.shift();
           wakeVadNoiseFloor = wakeVadNoiseFloor * 0.94 + Math.min(rms, wakeVadNoiseFloor * 1.5) * 0.06;
-          const onset = Math.max(0.015, Math.min(0.06, wakeVadNoiseFloor * 2.3));
+          const onset = Math.max(0.011, Math.min(0.055, wakeVadNoiseFloor * 2.2));
           if (rms >= onset && now >= wakeCooldownUntil) {
             wakeVadSpeaking = true;
             wakeVadPeak = rms;
@@ -562,6 +575,7 @@
       rec.onstart = () => {
         if (wakeRec === rec) {
           wakeActive = true;
+          wakeErrorStreak = 0;
           updateWakeUi();
         }
       };
@@ -577,6 +591,13 @@
               return;
             }
           }
+          if (res.isFinal && res[0] && res[0].transcript) {
+            const heard = res[0].transcript.trim();
+            if (heard) {
+              remote.statusText = `Oído: "${heard.slice(0, 32)}" — di "Chuzy"`;
+              updateHud();
+            }
+          }
         }
       };
 
@@ -586,8 +607,11 @@
           wakeNeedsPermission = true;
           stopWakeWordListener();
           updateWakeUi();
-        } else if (err === "service-not-allowed" || err === "network") {
-          wakeUseVadFallback = true;
+        } else if (err === "service-not-allowed" || err === "network" || err === "audio-capture") {
+          wakeErrorStreak++;
+          if (err === "service-not-allowed" || err === "network" || wakeErrorStreak >= 2) {
+            wakeUseVadFallback = true;
+          }
           stopWakeWordListener();
           scheduleWakeWordRestart(250);
         }

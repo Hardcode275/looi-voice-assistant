@@ -23,8 +23,8 @@ def is_local_audio_available() -> bool:
 
 
 _WAKE_WORD_RE = re.compile(
-    r"\b(?:hola\s+|oye\s+)?"
-    r"(?:chuzy|chuzi|chusi|chusy|chussy|chuzzy|chuci|chuchi|chucky|chuki|chuy|chui|chus|tusi|tuzi|suzy|susy|susi|yusi|jusi)\b",
+    r"\b(?:hola\s+|oye\s+|hey\s+)?"
+    r"(?:chuzy|chuzi|chusi|chusy|chussy|chuzzy|chuci|chuchi|chucky|chuki|choosy|choosey|chewy|juicy|sushi|suzy|susy|susi|chuy|chui|chus|tusi|tuzi|yusi|jusi)\b",
     re.IGNORECASE,
 )
 
@@ -41,8 +41,9 @@ def matches_wake_word(text: str) -> bool:
     words = re.findall(r"[a-z]+", ascii_text)
     for w in words:
         if len(w) >= 4 and (
-            SequenceMatcher(None, w, "chuzy").ratio() >= 0.72
-            or SequenceMatcher(None, w, "chusi").ratio() >= 0.75
+            SequenceMatcher(None, w, "chuzy").ratio() >= 0.70
+            or SequenceMatcher(None, w, "chusi").ratio() >= 0.72
+            or SequenceMatcher(None, w, "choosy").ratio() >= 0.75
         ):
             return True
     return False
@@ -257,4 +258,6 @@ class SpeechRecognizer:
         if matches_wake_word(text):
             print(f"[Wake Word] Detectado: {text}", flush=True)
             return True
+        if text.strip():
+            print(f"[Wake Word] Oído sin coincidencia: {text}", flush=True)
         return False
