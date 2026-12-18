@@ -44,7 +44,11 @@ class TextToSpeechPlayer:
         self._genai_client = (
             genai.Client(
                 api_key=gemini_api_key,
-                http_options=types.HttpOptions(api_version="v1beta", timeout=12000),
+                http_options=types.HttpOptions(
+                    api_version="v1beta",
+                    timeout=12000,
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
             )
             if gemini_api_key
             else None

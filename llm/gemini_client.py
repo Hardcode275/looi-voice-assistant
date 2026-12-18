@@ -37,7 +37,10 @@ class GeminiAssistant:
     ) -> None:
         self._client = genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(timeout=12000),
+            http_options=types.HttpOptions(
+                timeout=12000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
         )
         self._model = model
         self._active_model = model
@@ -138,8 +141,9 @@ class GeminiAssistant:
                     if model_name == self._active_model
                     else self._create_chat(model_name, history=history)
                 )
-                response = await asyncio.to_thread(
-                    chat.send_message, prompt, config=turn_config
+                response = await asyncio.wait_for(
+                    asyncio.to_thread(chat.send_message, prompt, config=turn_config),
+                    timeout=13.0,
                 )
                 self._chat = chat
                 if model_name != self._active_model:
@@ -150,7 +154,7 @@ class GeminiAssistant:
             except Exception as exc:
                 last_exc = exc
                 print(f"[LLM] {model_name} falló ({type(exc).__name__}): {str(exc)[:120]}", flush=True)
-                if not self._is_retryable_error(exc):
+                if not isinstance(exc, asyncio.TimeoutError) and not self._is_retryable_error(exc):
                     raise
 
         if last_exc is not None:
