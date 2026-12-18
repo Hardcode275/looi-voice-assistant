@@ -14,6 +14,7 @@
     state: "idle", // idle | listening | thinking | speaking
     level: 0,
     statusText: "Pulsa Espacio o toca para hablar",
+    audioMode: "local", // local | browser
   };
 
   // Parámetros animados suavizados por interpolación
@@ -61,6 +62,28 @@
   let ws = null;
   let reconnectTimer = null;
 
+  // Audio web (para despliegue en la nube / Render)
+  const TARGET_SAMPLE_RATE = 16000;
+  const SILENCE_THRESHOLD = 0.015;
+  const SILENCE_DURATION_MS = 1250;
+  const MAX_RECORD_MS = 12000;
+
+  let audioCtx = null;
+  let micStream = null;
+  let isRecording = false;
+  let isPlayingAudio = false;
+  let activeSource = null;
+  let activeAnalyser = null;
+  let activeScriptNode = null;
+  let activeMuteGain = null;
+  let activeMicSource = null;
+  let recordTimeoutId = null;
+  let levelRafId = null;
+  let recordedChunks = [];
+  let preRollChunks = [];
+  let speechStarted = false;
+  let lastSpeechAt = 0;
+
   function resizeCanvas() {
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.floor(window.innerWidth * dpr);
@@ -76,6 +99,290 @@
     ripples.push({ progress: 0, strength });
   }
 
+  function ensureAudioContext() {
+    if (!audioCtx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioCtx();
+    }
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function downsampleToInt16(float32Buffer, inputRate, targetRate = TARGET_SAMPLE_RATE) {
+    if (inputRate === targetRate) {
+      const out = new Int16Array(float32Buffer.length);
+      for (let i = 0; i < float32Buffer.length; i++) {
+        const s = Math.max(-1, Math.min(1, float32Buffer[i]));
+        out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      return out;
+    }
+    const ratio = inputRate / targetRate;
+    const newLength = Math.max(1, Math.round(float32Buffer.length / ratio));
+    const result = new Int16Array(newLength);
+    let offsetResult = 0;
+    let offsetBuffer = 0;
+    while (offsetResult < result.length) {
+      const nextOffsetBuffer = Math.round((offsetResult + 1) * ratio);
+      let accum = 0;
+      let count = 0;
+      for (let i = offsetBuffer; i < nextOffsetBuffer && i < float32Buffer.length; i++) {
+        accum += float32Buffer[i];
+        count++;
+      }
+      const sample = count > 0 ? Math.max(-1, Math.min(1, accum / count)) : 0;
+      result[offsetResult] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+      offsetResult++;
+      offsetBuffer = nextOffsetBuffer;
+    }
+    return result;
+  }
+
+  function int16ArrayToBase64(chunks) {
+    let totalLen = 0;
+    for (const c of chunks) totalLen += c.length;
+    const merged = new Int16Array(totalLen);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.length;
+    }
+    const bytes = new Uint8Array(merged.buffer);
+    let binary = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + step));
+    }
+    return btoa(binary);
+  }
+
+  function base64ToArrayBuffer(b64) {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes.buffer;
+  }
+
+  function cleanupRecorderNodes() {
+    clearTimeout(recordTimeoutId);
+    recordTimeoutId = null;
+    if (activeScriptNode) {
+      activeScriptNode.onaudioprocess = null;
+      try { activeScriptNode.disconnect(); } catch (_) {}
+      activeScriptNode = null;
+    }
+    if (activeMuteGain) {
+      try { activeMuteGain.disconnect(); } catch (_) {}
+      activeMuteGain = null;
+    }
+    if (activeMicSource) {
+      try { activeMicSource.disconnect(); } catch (_) {}
+      activeMicSource = null;
+    }
+  }
+
+  function stopBrowserRecording(cancelOnly = false) {
+    if (!isRecording) return;
+    isRecording = false;
+    cleanupRecorderNodes();
+
+    if (cancelOnly || !speechStarted || recordedChunks.length === 0) {
+      recordedChunks = [];
+      preRollChunks = [];
+      remote.state = "idle";
+      remote.level = 0;
+      remote.statusText = cancelOnly
+        ? "Pulsa Espacio o toca para hablar"
+        : "No te escuché bien. Pulsa Espacio para intentar de nuevo";
+      updateHud();
+      return;
+    }
+
+    const pcmB64 = int16ArrayToBase64(recordedChunks);
+    recordedChunks = [];
+    preRollChunks = [];
+    remote.state = "thinking";
+    remote.level = 0;
+    remote.statusText = "Transcribiendo...";
+    updateHud();
+
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({
+        action: "browser_audio",
+        pcm_b64: pcmB64,
+        sample_rate: TARGET_SAMPLE_RATE,
+      }));
+    }
+  }
+
+  async function startBrowserRecording() {
+    if (isRecording || isPlayingAudio) return;
+    try {
+      const ctxAudio = ensureAudioContext();
+      if (!micStream || micStream.getTracks().every((t) => t.readyState !== "live")) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error("El navegador no permite acceso al micrófono (requiere HTTPS).");
+        }
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      }
+
+      isRecording = true;
+      recordedChunks = [];
+      preRollChunks = [];
+      speechStarted = false;
+      lastSpeechAt = performance.now();
+
+      remote.state = "listening";
+      remote.level = 0;
+      remote.statusText = "Escuchando... habla ahora (o Espacio para enviar)";
+      updateHud();
+      spawnRipple(1.2);
+
+      activeMicSource = ctxAudio.createMediaStreamSource(micStream);
+      activeScriptNode = ctxAudio.createScriptProcessor(2048, 1, 1);
+
+      const maxPreRoll = Math.max(2, Math.ceil((0.4 * ctxAudio.sampleRate) / 2048));
+      activeScriptNode.onaudioprocess = (event) => {
+        if (!isRecording) return;
+        const input = event.inputBuffer.getChannelData(0);
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) {
+          sumSq += input[i] * input[i];
+        }
+        const rms = Math.sqrt(sumSq / input.length);
+        remote.level = Math.min(1.0, rms * 8.0);
+
+        const int16Chunk = downsampleToInt16(input, ctxAudio.sampleRate, TARGET_SAMPLE_RATE);
+        const now = performance.now();
+
+        if (!speechStarted) {
+          preRollChunks.push(int16Chunk);
+          if (preRollChunks.length > maxPreRoll) preRollChunks.shift();
+          if (rms >= SILENCE_THRESHOLD) {
+            speechStarted = true;
+            lastSpeechAt = now;
+            recordedChunks.push(...preRollChunks);
+            preRollChunks = [];
+          }
+        } else {
+          recordedChunks.push(int16Chunk);
+          if (rms >= SILENCE_THRESHOLD) {
+            lastSpeechAt = now;
+          } else if (now - lastSpeechAt >= SILENCE_DURATION_MS) {
+            stopBrowserRecording(false);
+          }
+        }
+      };
+
+      activeMuteGain = ctxAudio.createGain();
+      activeMuteGain.gain.value = 0;
+      activeMicSource.connect(activeScriptNode);
+      activeScriptNode.connect(activeMuteGain);
+      activeMuteGain.connect(ctxAudio.destination);
+
+      recordTimeoutId = setTimeout(() => {
+        stopBrowserRecording(false);
+      }, MAX_RECORD_MS);
+    } catch (err) {
+      isRecording = false;
+      cleanupRecorderNodes();
+      remote.state = "idle";
+      remote.level = 0;
+      remote.statusText = "Permite el micrófono en tu navegador e intenta de nuevo";
+      updateHud();
+      console.error("Error de micrófono:", err);
+    }
+  }
+
+  function stopBrowserPlayback(notifyServer = true) {
+    cancelAnimationFrame(levelRafId);
+    levelRafId = null;
+    if (activeSource) {
+      activeSource.onended = null;
+      try { activeSource.stop(); } catch (_) {}
+      try { activeSource.disconnect(); } catch (_) {}
+      activeSource = null;
+    }
+    if (activeAnalyser) {
+      try { activeAnalyser.disconnect(); } catch (_) {}
+      activeAnalyser = null;
+    }
+    isPlayingAudio = false;
+    remote.level = 0;
+    remote.state = "idle";
+    remote.statusText = "Pulsa Espacio o toca para hablar";
+    updateHud();
+    if (notifyServer) {
+      sendAction("interrupt");
+    }
+  }
+
+  async function playBrowserAudio(audioB64) {
+    try {
+      stopBrowserPlayback(false);
+      const ctxAudio = ensureAudioContext();
+      const buffer = await ctxAudio.decodeAudioData(base64ToArrayBuffer(audioB64));
+
+      const source = ctxAudio.createBufferSource();
+      source.buffer = buffer;
+      const analyser = ctxAudio.createAnalyser();
+      analyser.fftSize = 512;
+
+      source.connect(analyser);
+      analyser.connect(ctxAudio.destination);
+
+      activeSource = source;
+      activeAnalyser = analyser;
+      isPlayingAudio = true;
+      remote.state = "speaking";
+      remote.statusText = "Hablando...";
+      updateHud();
+
+      const timeData = new Float32Array(analyser.fftSize);
+      const pumpLevel = () => {
+        if (!isPlayingAudio || !activeAnalyser) return;
+        activeAnalyser.getFloatTimeDomainData(timeData);
+        let sumSq = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          sumSq += timeData[i] * timeData[i];
+        }
+        const rms = Math.sqrt(sumSq / timeData.length);
+        remote.level = Math.min(1.0, rms * 5.0);
+        levelRafId = requestAnimationFrame(pumpLevel);
+      };
+
+      source.onended = () => {
+        cancelAnimationFrame(levelRafId);
+        levelRafId = null;
+        isPlayingAudio = false;
+        activeSource = null;
+        activeAnalyser = null;
+        remote.level = 0;
+        remote.state = "idle";
+        remote.statusText = "Pulsa Espacio o toca para hablar";
+        updateHud();
+        sendAction("speech_ended");
+      };
+
+      source.start(0);
+      levelRafId = requestAnimationFrame(pumpLevel);
+    } catch (err) {
+      console.error("Error reproduciendo audio:", err);
+      stopBrowserPlayback(false);
+      sendAction("speech_ended");
+    }
+  }
+
   function connectWebSocket() {
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${protocol}://${window.location.host}/ws`);
@@ -83,6 +390,16 @@
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
+        if (msg.type === "speak_audio" && msg.audio_b64) {
+          playBrowserAudio(msg.audio_b64);
+          return;
+        }
+        if (msg.audio_mode) {
+          remote.audioMode = msg.audio_mode;
+        }
+        if (remote.audioMode === "browser" && (isRecording || isPlayingAudio)) {
+          return;
+        }
         if (msg.state && msg.state !== remote.state) {
           remote.state = msg.state;
           spawnRipple(1.2);
@@ -114,6 +431,17 @@
   }
 
   function triggerInteraction() {
+    if (remote.audioMode === "browser") {
+      if (isPlayingAudio || remote.state === "speaking") {
+        stopBrowserPlayback(true);
+      } else if (isRecording) {
+        stopBrowserRecording(false);
+      } else if (remote.state === "idle") {
+        startBrowserRecording();
+      }
+      return;
+    }
+
     if (remote.state === "speaking") {
       sendAction("interrupt");
     } else {
@@ -140,7 +468,11 @@
     } else if ((event.key === "r" || event.key === "R") && remote.state === "idle") {
       sendAction("reset");
     } else if (event.code === "Escape" && remote.state === "speaking") {
-      sendAction("interrupt");
+      if (remote.audioMode === "browser") {
+        stopBrowserPlayback(true);
+      } else {
+        sendAction("interrupt");
+      }
     }
   });
 

@@ -13,8 +13,9 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 class FaceHub:
     """Administra las pantallas conectadas por WebSocket y difunde estados."""
 
-    def __init__(self) -> None:
+    def __init__(self, audio_mode: str = "local") -> None:
         self._connections: set[WebSocket] = set()
+        self.audio_mode: str = audio_mode
         self.state: str = "idle"
         self.level: float = 0.0
         self.status_text: str = "Pulsa Espacio o toca la pantalla para hablar"
@@ -32,6 +33,7 @@ class FaceHub:
             "state": self.state,
             "level": round(self.level, 3),
             "status_text": self.status_text,
+            "audio_mode": self.audio_mode,
         }
 
     async def set_state(
@@ -50,10 +52,9 @@ class FaceHub:
         self.level = max(0.0, min(1.0, level))
         await self.broadcast()
 
-    async def broadcast(self) -> None:
+    async def _broadcast_payload(self, payload: dict[str, Any]) -> None:
         if not self._connections:
             return
-        payload = self._payload()
         stale: list[WebSocket] = []
         for ws in list(self._connections):
             try:
@@ -63,10 +64,16 @@ class FaceHub:
         for ws in stale:
             self._connections.discard(ws)
 
+    async def broadcast(self) -> None:
+        await self._broadcast_payload(self._payload())
+
+    async def broadcast_event(self, payload: dict[str, Any]) -> None:
+        await self._broadcast_payload(payload)
+
 
 def create_app(
     hub: FaceHub,
-    on_action: Callable[[str], Awaitable[None]],
+    on_action: Callable[[dict[str, Any]], Awaitable[None]],
 ) -> FastAPI:
     """Crea la aplicación FastAPI con la interfaz web y el canal WebSocket."""
     app = FastAPI(title="LOOI Voice Assistant Face")
@@ -76,15 +83,18 @@ def create_app(
     async def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok", "audio_mode": hub.audio_mode}
+
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
         await hub.connect(websocket)
         try:
             while True:
                 data = await websocket.receive_json()
-                action = str(data.get("action", "")).strip()
-                if action:
-                    await on_action(action)
+                if isinstance(data, dict) and str(data.get("action", "")).strip():
+                    await on_action(data)
         except WebSocketDisconnect:
             hub.disconnect(websocket)
         except Exception:

@@ -6,8 +6,17 @@ import threading
 from typing import Callable, Optional
 
 import numpy as np
-import sounddevice as sd
 import speech_recognition as sr
+
+try:
+    import sounddevice as sd
+except (ImportError, OSError):
+    sd = None
+
+
+def is_local_audio_available() -> bool:
+    """Indica si PortAudio/sounddevice está disponible para audio local."""
+    return sd is not None
 
 
 class SpeechRecognizer:
@@ -43,6 +52,9 @@ class SpeechRecognizer:
         recorded_chunks: list[np.ndarray] = []
         speech_started = False
         silent_blocks = 0
+
+        if sd is None:
+            raise RuntimeError("sounddevice/PortAudio no está disponible en este entorno.")
 
         with sd.InputStream(
             samplerate=self.sample_rate,
@@ -84,6 +96,32 @@ class SpeechRecognizer:
         audio_array = np.concatenate(recorded_chunks)
         return audio_array.tobytes()
 
+    async def transcribe_pcm(
+        self,
+        pcm_bytes: bytes,
+        sample_rate: Optional[int] = None,
+    ) -> str:
+        """Transcribe audio PCM Int16 mono a texto en el idioma configurado."""
+        if not pcm_bytes:
+            return ""
+
+        rate = sample_rate or self.sample_rate
+        audio_data = sr.AudioData(pcm_bytes, rate, 2)
+
+        def _transcribe() -> str:
+            try:
+                return self._recognizer.recognize_google(
+                    audio_data, language=self.language
+                )
+            except sr.UnknownValueError:
+                return ""
+            except sr.RequestError as exc:
+                raise RuntimeError(
+                    f"Error en el servicio de reconocimiento de voz: {exc}"
+                ) from exc
+
+        return await asyncio.to_thread(_transcribe)
+
     async def listen_and_transcribe(
         self,
         stop_event: threading.Event,
@@ -102,21 +140,4 @@ class SpeechRecognizer:
             safe_level if on_level is not None else None,
         )
 
-        if not pcm_bytes:
-            return ""
-
-        audio_data = sr.AudioData(pcm_bytes, self.sample_rate, 2)
-
-        def _transcribe() -> str:
-            try:
-                return self._recognizer.recognize_google(
-                    audio_data, language=self.language
-                )
-            except sr.UnknownValueError:
-                return ""
-            except sr.RequestError as exc:
-                raise RuntimeError(
-                    f"Error en el servicio de reconocimiento de voz: {exc}"
-                ) from exc
-
-        return await asyncio.to_thread(_transcribe)
+        return await self.transcribe_pcm(pcm_bytes, self.sample_rate)

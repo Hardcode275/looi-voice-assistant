@@ -32,6 +32,7 @@ class Settings:
     max_record_seconds: float = 12.0
     host: str = "0.0.0.0"
     port: int = 8000
+    audio_mode: str = "auto"
     system_instruction: str = DEFAULT_SYSTEM_INSTRUCTION
 
     @classmethod
@@ -53,4 +54,5 @@ class Settings:
             tts_voice=os.getenv("TTS_VOICE", "es-MX-JorgeNeural").strip(),
             host=os.getenv("HOST", "0.0.0.0").strip(),
             port=int(os.getenv("PORT", "8000")),
+            audio_mode=os.getenv("AUDIO_MODE", "auto").strip().lower(),
         )

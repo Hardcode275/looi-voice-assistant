@@ -5,13 +5,22 @@ import io
 import re
 import threading
 from typing import Callable, Optional
+import wave
 
 import edge_tts
 from google import genai
 from google.genai import types
 import numpy as np
-import sounddevice as sd
-import soundfile as sf
+
+try:
+    import sounddevice as sd
+except (ImportError, OSError):
+    sd = None
+
+try:
+    import soundfile as sf
+except (ImportError, OSError):
+    sf = None
 
 
 class TextToSpeechPlayer:
@@ -74,9 +83,22 @@ class TextToSpeechPlayer:
         return bytes(audio_buffer)
 
     @staticmethod
+    def _pcm_to_wav_bytes(raw_bytes: bytes, sample_rate: int) -> bytes:
+        """Envuelve PCM Int16 mono sin cabecera en un archivo WAV estándar."""
+        bio = io.BytesIO()
+        with wave.open(bio, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(raw_bytes)
+        return bio.getvalue()
+
+    @staticmethod
     def _decode_audio(raw_bytes: bytes, mime_type: str) -> tuple[np.ndarray, int]:
         mime_lower = mime_type.lower()
         if "wav" in mime_lower or "mpeg" in mime_lower or "mp3" in mime_lower:
+            if sf is None:
+                raise RuntimeError("soundfile no está disponible para decodificar audio local.")
             bio = io.BytesIO(raw_bytes)
             bio.name = "speech.mp3" if ("mpeg" in mime_lower or "mp3" in mime_lower) else "speech.wav"
             samples, sample_rate = sf.read(bio, dtype="float32", always_2d=True)
@@ -95,6 +117,9 @@ class TextToSpeechPlayer:
         stop_event: threading.Event,
         on_level: Optional[Callable[[float], None]] = None,
     ) -> None:
+        if sd is None:
+            raise RuntimeError("sounddevice/PortAudio no está disponible en este entorno.")
+
         samples, sample_rate = self._decode_audio(raw_bytes, mime_type)
 
         frame_size = max(256, int(sample_rate * 0.04))  # 40 ms para lip-sync fluido
@@ -120,15 +145,10 @@ class TextToSpeechPlayer:
             if on_level is not None:
                 on_level(0.0)
 
-    async def speak(
-        self,
-        text: str,
-        stop_event: threading.Event,
-        on_level: Optional[Callable[[float], None]] = None,
-    ) -> None:
-        """Sintetiza el texto con Gemini TTS (o Edge TTS) y lo reproduce con lip-sync."""
+    async def synthesize(self, text: str) -> tuple[bytes, str]:
+        """Sintetiza el texto y devuelve bytes listos para reproducir (WAV o MP3)."""
         if not text.strip():
-            return
+            return b"", "audio/wav"
 
         audio_bytes = b""
         mime_type = "audio/wav"
@@ -147,10 +167,30 @@ class TextToSpeechPlayer:
                     flush=True,
                 )
 
-        if not audio_bytes and not stop_event.is_set():
+        if not audio_bytes:
             audio_bytes = await self._synthesize_edge_mp3(text)
             mime_type = "audio/mpeg"
 
+        mime_lower = mime_type.lower()
+        if audio_bytes and "wav" not in mime_lower and "mpeg" not in mime_lower and "mp3" not in mime_lower:
+            rate_match = re.search(r"rate=(\d+)", mime_lower)
+            sample_rate = int(rate_match.group(1)) if rate_match else 24000
+            audio_bytes = self._pcm_to_wav_bytes(audio_bytes, sample_rate)
+            mime_type = "audio/wav"
+
+        return audio_bytes, mime_type
+
+    async def speak(
+        self,
+        text: str,
+        stop_event: threading.Event,
+        on_level: Optional[Callable[[float], None]] = None,
+    ) -> None:
+        """Sintetiza el texto con Gemini TTS (o Edge TTS) y lo reproduce localmente."""
+        if not text.strip() or stop_event.is_set():
+            return
+
+        audio_bytes, mime_type = await self.synthesize(text)
         if not audio_bytes or stop_event.is_set():
             return
 
