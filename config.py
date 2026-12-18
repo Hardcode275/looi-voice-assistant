@@ -33,7 +33,7 @@ class Settings:
     tts_voice: str = "es-MX-JorgeNeural"
     sample_rate: int = 16000
     silence_threshold: float = 0.015
-    silence_duration: float = 1.25
+    silence_duration: float = 1.0
     max_record_seconds: float = 12.0
     host: str = "0.0.0.0"
     port: int = 8000

@@ -111,9 +111,10 @@
 
   // Audio web (para despliegue en la nube / Render)
   const TARGET_SAMPLE_RATE = 16000;
-  const SILENCE_THRESHOLD = 0.015;
-  const SILENCE_DURATION_MS = 1250;
-  const MAX_RECORD_MS = 12000;
+  const SILENCE_THRESHOLD = 0.014;
+  const SILENCE_DURATION_MS = 1000;
+  const NO_SPEECH_TIMEOUT_MS = 5500;
+  const MAX_RECORD_MS = 14000;
 
   let audioCtx = null;
   let micStream = null;
@@ -470,7 +471,7 @@
           audio: {
             echoCancellation: true,
             noiseSuppression: true,
-            autoGainControl: true,
+            autoGainControl: false,
           },
         });
       }
@@ -479,11 +480,15 @@
       recordedChunks = [];
       preRollChunks = [];
       speechStarted = false;
-      lastSpeechAt = performance.now();
+      const startedAt = performance.now();
+      lastSpeechAt = startedAt;
+      let noiseFloor = SILENCE_THRESHOLD * 0.6;
+      let speechPeak = 0;
+      let chunkCount = 0;
 
       remote.state = "listening";
       remote.level = 0;
-      remote.statusText = "Escuchando... habla ahora (o Espacio para enviar)";
+      remote.statusText = "Escuchando... habla y haz una pausa al terminar";
       updateHud();
       spawnRipple(1.2);
 
@@ -500,6 +505,7 @@
         }
         const rms = Math.sqrt(sumSq / input.length);
         remote.level = Math.min(1.0, rms * 8.0);
+        chunkCount++;
 
         const int16Chunk = downsampleToInt16(input, ctxAudio.sampleRate, TARGET_SAMPLE_RATE);
         const now = performance.now();
@@ -507,15 +513,34 @@
         if (!speechStarted) {
           preRollChunks.push(int16Chunk);
           if (preRollChunks.length > maxPreRoll) preRollChunks.shift();
-          if (rms >= SILENCE_THRESHOLD) {
+
+          if (chunkCount <= 4) {
+            noiseFloor = noiseFloor * 0.7 + rms * 0.3;
+          } else {
+            noiseFloor = noiseFloor * 0.94 + Math.min(rms, noiseFloor * 1.5) * 0.06;
+          }
+          const onsetThreshold = Math.max(SILENCE_THRESHOLD, Math.min(0.06, noiseFloor * 2.2));
+
+          if (rms >= onsetThreshold && chunkCount >= 2) {
             speechStarted = true;
+            speechPeak = rms;
             lastSpeechAt = now;
             recordedChunks.push(...preRollChunks);
             preRollChunks = [];
+          } else if (now - startedAt >= NO_SPEECH_TIMEOUT_MS) {
+            stopBrowserRecording(false);
           }
         } else {
           recordedChunks.push(int16Chunk);
-          if (rms >= SILENCE_THRESHOLD) {
+          if (rms > speechPeak) {
+            speechPeak = rms;
+          }
+          const endThreshold = Math.max(
+            SILENCE_THRESHOLD,
+            Math.min(0.07, Math.max(noiseFloor * 2.1, speechPeak * 0.22))
+          );
+
+          if (rms >= endThreshold) {
             lastSpeechAt = now;
           } else if (now - lastSpeechAt >= SILENCE_DURATION_MS) {
             stopBrowserRecording(false);

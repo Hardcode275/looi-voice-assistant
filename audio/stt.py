@@ -69,6 +69,9 @@ class SpeechRecognizer:
         recorded_chunks: list[np.ndarray] = []
         speech_started = False
         silent_blocks = 0
+        no_speech_blocks_limit = int(5.5 / block_duration)
+        noise_floor = self.silence_threshold * 0.6
+        speech_peak = 0.0
 
         if sd is None:
             raise RuntimeError("sounddevice/PortAudio no está disponible en este entorno.")
@@ -79,7 +82,7 @@ class SpeechRecognizer:
             dtype="int16",
             blocksize=block_size,
         ) as stream:
-            for _ in range(max_blocks):
+            for block_idx in range(max_blocks):
                 if stop_event.is_set():
                     break
 
@@ -94,13 +97,28 @@ class SpeechRecognizer:
 
                 if not speech_started:
                     pre_roll.append(mono)
-                    if rms >= self.silence_threshold:
+                    if block_idx < 6:
+                        noise_floor = noise_floor * 0.7 + rms * 0.3
+                    else:
+                        noise_floor = noise_floor * 0.94 + min(rms, noise_floor * 1.5) * 0.06
+                    onset_threshold = max(self.silence_threshold, min(0.06, noise_floor * 2.2))
+
+                    if rms >= onset_threshold and block_idx >= 3:
                         speech_started = True
+                        speech_peak = rms
                         recorded_chunks.extend(pre_roll)
                         silent_blocks = 0
+                    elif block_idx >= no_speech_blocks_limit:
+                        break
                 else:
                     recorded_chunks.append(mono)
-                    if rms < self.silence_threshold:
+                    if rms > speech_peak:
+                        speech_peak = rms
+                    end_threshold = max(
+                        self.silence_threshold,
+                        min(0.07, max(noise_floor * 2.1, speech_peak * 0.22)),
+                    )
+                    if rms < end_threshold:
                         silent_blocks += 1
                         if silent_blocks >= silence_blocks_limit:
                             break
