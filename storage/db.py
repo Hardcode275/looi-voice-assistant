@@ -1,4 +1,4 @@
-"""Base de datos SQLite para usuarios (locales y Google), sesiones e historial."""
+"""Base de datos SQLite segura para usuarios (locales y Google), sesiones e historial."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -45,6 +45,11 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def hash_session_token(token: str) -> str:
+    """Calcula el hash SHA-256 de un token de sesión para no guardarlo en texto plano."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def _hash_password(password: str, salt: Optional[bytes] = None) -> str:
     actual_salt = salt if salt is not None else secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), actual_salt, 200_000)
@@ -63,7 +68,7 @@ def _verify_password(password: str, stored_hash: str) -> bool:
 
 
 class UserStore:
-    """Administra cuentas de usuario, cookies de sesión e historial en SQLite."""
+    """Administra cuentas de usuario, sesiones individuales e historial en SQLite."""
 
     def __init__(self, db_path: str = "data/chuzy.db", default_voice: str = "Orus") -> None:
         self.db_path = Path(db_path)
@@ -113,7 +118,6 @@ class UserStore:
                 """
             )
 
-            # Migración segura si la tabla users ya existía sin columnas de Google
             existing_cols = {
                 str(r["name"])
                 for r in self._conn.execute("PRAGMA table_info(users)").fetchall()
@@ -170,8 +174,8 @@ class UserStore:
             raise ValueError(
                 "El usuario debe tener entre 3 y 32 caracteres (letras, números, '.', '_' o '-')."
             )
-        if len(password) < 4:
-            raise ValueError("La contraseña debe tener al menos 4 caracteres.")
+        if len(password) < 6:
+            raise ValueError("La contraseña debe tener al menos 6 caracteres.")
 
         clean_name = (display_name.strip() or username.strip())[:48]
         pw_hash = _hash_password(password)
@@ -200,12 +204,15 @@ class UserStore:
         email: str,
         display_name: str,
         avatar_url: str = "",
+        email_verified: bool = True,
     ) -> UserRecord:
         clean_sub = google_sub.strip()
         if not clean_sub:
             raise ValueError("Google no devolvió un identificador de cuenta válido.")
-
         clean_email = email.strip().lower()
+        if clean_email and not email_verified:
+            raise ValueError("La cuenta de Google no tiene su correo verificado.")
+
         fallback_name = clean_email.split("@")[0] if "@" in clean_email else "Usuario"
         clean_name = (display_name.strip() or fallback_name)[:48]
         clean_avatar = avatar_url.strip()
@@ -289,20 +296,27 @@ class UserStore:
             return self._row_to_user(row)
 
     def create_session(self, user_id: int, days_valid: int = 30) -> str:
-        token = secrets.token_urlsafe(32)
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = hash_session_token(raw_token)
         now = _utc_now()
         expires = now + timedelta(days=days_valid)
         with self._lock:
+            # Limpia sesiones expiradas del usuario para mantener la tabla compacta
+            self._conn.execute(
+                "DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?",
+                (user_id, now.isoformat()),
+            )
             self._conn.execute(
                 "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-                (token, user_id, now.isoformat(), expires.isoformat()),
+                (token_hash, user_id, now.isoformat(), expires.isoformat()),
             )
             self._conn.commit()
-        return token
+        return raw_token
 
     def get_user_by_session(self, token: str) -> Optional[UserRecord]:
         if not token:
             return None
+        token_hash = hash_session_token(token)
         with self._lock:
             row = self._conn.execute(
                 """
@@ -312,7 +326,7 @@ class UserStore:
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token = ?
                 """,
-                (token,),
+                (token_hash,),
             ).fetchone()
             if row is None:
                 return None
@@ -321,7 +335,7 @@ class UserStore:
             except ValueError:
                 expires_at = _utc_now() - timedelta(seconds=1)
             if expires_at <= _utc_now():
-                self._conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+                self._conn.execute("DELETE FROM sessions WHERE token = ?", (token_hash,))
                 self._conn.commit()
                 return None
             return self._row_to_user(row)
@@ -329,8 +343,9 @@ class UserStore:
     def delete_session(self, token: str) -> None:
         if not token:
             return
+        token_hash = hash_session_token(token)
         with self._lock:
-            self._conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            self._conn.execute("DELETE FROM sessions WHERE token = ?", (token_hash,))
             self._conn.commit()
 
     def update_user_profile(

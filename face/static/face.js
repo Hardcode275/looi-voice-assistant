@@ -9,6 +9,8 @@
 
   const userBar = document.getElementById("user-bar");
   const profileBtn = document.getElementById("profile-btn");
+  const userAvatar = document.getElementById("user-avatar");
+  const userDot = document.getElementById("user-dot");
   const userNameLabel = document.getElementById("user-name-label");
   const logoutBtn = document.getElementById("logout-btn");
 
@@ -37,6 +39,8 @@
   let authMode = "login"; // login | register
   let currentUser = null;
   let googleOauthEnabled = false;
+  let hasSentGreeting = false;
+  let pendingGreetingAudio = null;
 
   const CYAN = "#00E5FF";
   const BG = "#000000";
@@ -367,7 +371,7 @@
     }
   }
 
-  async function playBrowserAudio(audioB64, turnId = null) {
+  async function playBrowserAudio(audioB64, turnId = null, isGreeting = false, greetingText = "") {
     if (turnId && turnId === lastPlayedTurnId) {
       return;
     }
@@ -380,6 +384,18 @@
 
     try {
       const ctxAudio = ensureAudioContext();
+      if (ctxAudio.state === "suspended") {
+        try { await ctxAudio.resume(); } catch (_) {}
+      }
+      if (isGreeting && ctxAudio.state !== "running") {
+        pendingGreetingAudio = { audioB64, turnId, text: greetingText };
+        remote.state = "idle";
+        remote.level = 0;
+        remote.statusText = `🔊 ¡Hola ${(currentUser && (currentUser.display_name || currentUser.username)) || ""}! Toca o pulsa Espacio para escuchar a Chuzy`;
+        updateHud();
+        sendAction("speech_ended");
+        return;
+      }
       const buffer = await ctxAudio.decodeAudioData(base64ToArrayBuffer(audioB64));
       if (myGen !== playbackGeneration) {
         return;
@@ -447,7 +463,11 @@
 
   function showAuthOverlay() {
     currentUser = null;
+    hasSentGreeting = false;
+    pendingGreetingAudio = null;
     userBar.classList.add("hidden");
+    userAvatar.classList.add("hidden");
+    userDot.classList.remove("hidden");
     profileOverlay.classList.add("hidden");
     authOverlay.classList.remove("hidden");
     remote.state = "idle";
@@ -464,6 +484,14 @@
   function applyAuthenticatedUser(user) {
     currentUser = user;
     userNameLabel.textContent = user.display_name || user.username;
+    if (user.avatar_url) {
+      userAvatar.src = user.avatar_url;
+      userAvatar.classList.remove("hidden");
+      userDot.classList.add("hidden");
+    } else {
+      userAvatar.classList.add("hidden");
+      userDot.classList.remove("hidden");
+    }
     userBar.classList.remove("hidden");
     authOverlay.classList.add("hidden");
     remote.statusText = `Hola ${user.display_name || user.username}, pulsa Espacio para hablar`;
@@ -547,6 +575,7 @@
     authError.classList.add("hidden");
     authSubmit.disabled = true;
     try {
+      ensureAudioContext();
       const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
       const payload = {
         username: authUsername.value.trim(),
@@ -646,11 +675,31 @@
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${protocol}://${window.location.host}/ws`);
 
+    ws.onopen = () => {
+      if (!hasSentGreeting && currentUser) {
+        hasSentGreeting = true;
+        let tzName = "";
+        try {
+          tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+        } catch (_) {}
+        ws.send(JSON.stringify({
+          action: "greet",
+          timezone: tzName,
+          utc_offset_minutes: new Date().getTimezoneOffset(),
+        }));
+      }
+    };
+
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === "speak_audio" && msg.audio_b64) {
-          playBrowserAudio(msg.audio_b64, msg.turn_id || null);
+          playBrowserAudio(
+            msg.audio_b64,
+            msg.turn_id || null,
+            Boolean(msg.is_greeting),
+            msg.text || ""
+          );
           return;
         }
         if (msg.audio_mode) {
@@ -672,7 +721,7 @@
     };
 
     ws.onclose = async (event) => {
-      if (event.code === 4401) {
+      if (event.code === 4401 || event.code === 4403) {
         showAuthOverlay();
         return;
       }
@@ -715,6 +764,13 @@
       return;
     }
     if (!authOverlay.classList.contains("hidden") || !profileOverlay.classList.contains("hidden")) {
+      return;
+    }
+    if (pendingGreetingAudio && remote.audioMode === "browser") {
+      const pending = pendingGreetingAudio;
+      pendingGreetingAudio = null;
+      ensureAudioContext();
+      playBrowserAudio(pending.audioB64, pending.turnId, false, pending.text);
       return;
     }
     if (remote.audioMode === "browser") {

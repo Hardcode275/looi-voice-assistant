@@ -1,11 +1,14 @@
-"""Servidor FastAPI + WebSocket con sesiones por usuario y Google OAuth."""
+"""Servidor FastAPI + WebSocket con sesiones aisladas por cliente/usuario y seguridad reforzada."""
 
 import asyncio
+from collections import deque
 import hmac
 from pathlib import Path
 import secrets
+import time
 from typing import Any, Awaitable, Callable, Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
+import uuid
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, RedirectResponse
@@ -13,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import requests
 
-from storage import ALLOWED_VOICES, UserRecord, UserStore
+from storage import ALLOWED_VOICES, UserRecord, UserStore, hash_session_token
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SESSION_COOKIE = "chuzy_session"
@@ -38,26 +41,54 @@ class ProfileUpdateRequest(BaseModel):
     custom_notes: str = ""
 
 
+class _AuthRateLimiter:
+    """Limita intentos fallidos/repetidos de autenticación por IP en ventana móvil."""
+
+    def __init__(self, max_attempts: int = 12, window_seconds: int = 300) -> None:
+        self.max_attempts = max_attempts
+        self.window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = {}
+
+    def check_and_record(self, key: str) -> bool:
+        now = time.monotonic()
+        bucket = self._hits.setdefault(key, deque())
+        cutoff = now - self.window_seconds
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= self.max_attempts:
+            return False
+        bucket.append(now)
+        return True
+
+
 class FaceHub:
-    """Administra conexiones WebSocket y estado visual aislado por usuario."""
+    """Administra conexiones WebSocket y estado visual aislado por cliente."""
 
     def __init__(self, audio_mode: str = "local") -> None:
-        self._user_connections: dict[int, set[WebSocket]] = {}
-        self._user_states: dict[int, dict[str, Any]] = {}
+        self._clients: dict[str, WebSocket] = {}
+        self._client_user: dict[str, int] = {}
+        self._client_session: dict[str, str] = {}
+        self._client_states: dict[str, dict[str, Any]] = {}
+        self._user_clients: dict[int, set[str]] = {}
+        self._session_clients: dict[str, set[str]] = {}
         self.audio_mode: str = audio_mode
 
-    def _default_state(self) -> dict[str, Any]:
+    @staticmethod
+    def _default_state() -> dict[str, Any]:
         return {
             "state": "idle",
             "level": 0.0,
             "status_text": "Pulsa Espacio o toca la pantalla para hablar",
         }
 
-    def get_state_name(self, user_id: int) -> str:
-        return str(self._user_states.get(user_id, {}).get("state", "idle"))
+    def get_state_name(self, client_id: str) -> str:
+        return str(self._client_states.get(client_id, {}).get("state", "idle"))
 
-    def _payload(self, user_id: int) -> dict[str, Any]:
-        st = self._user_states.get(user_id) or self._default_state()
+    def get_user_client_ids(self, user_id: int) -> list[str]:
+        return list(self._user_clients.get(user_id, set()))
+
+    def _payload(self, client_id: str) -> dict[str, Any]:
+        st = self._client_states.get(client_id) or self._default_state()
         return {
             "state": st["state"],
             "level": round(float(st["level"]), 3),
@@ -65,75 +96,115 @@ class FaceHub:
             "audio_mode": self.audio_mode,
         }
 
-    async def connect(self, websocket: WebSocket, user_id: int) -> None:
+    async def connect(self, websocket: WebSocket, user_id: int, session_hash: str) -> str:
         await websocket.accept()
-        self._user_connections.setdefault(user_id, set()).add(websocket)
-        self._user_states.setdefault(user_id, self._default_state())
-        await websocket.send_json(self._payload(user_id))
+        client_id = uuid.uuid4().hex
+        self._clients[client_id] = websocket
+        self._client_user[client_id] = user_id
+        self._client_session[client_id] = session_hash
+        self._client_states[client_id] = self._default_state()
+        self._user_clients.setdefault(user_id, set()).add(client_id)
+        self._session_clients.setdefault(session_hash, set()).add(client_id)
+        await websocket.send_json(self._payload(client_id))
+        return client_id
 
-    def disconnect(self, websocket: WebSocket, user_id: int) -> None:
-        conns = self._user_connections.get(user_id)
-        if conns is not None:
-            conns.discard(websocket)
-            if not conns:
-                self._user_connections.pop(user_id, None)
+    def disconnect(self, client_id: str) -> None:
+        self._clients.pop(client_id, None)
+        self._client_states.pop(client_id, None)
+        user_id = self._client_user.pop(client_id, None)
+        if user_id is not None:
+            u_set = self._user_clients.get(user_id)
+            if u_set is not None:
+                u_set.discard(client_id)
+                if not u_set:
+                    self._user_clients.pop(user_id, None)
+        session_hash = self._client_session.pop(client_id, None)
+        if session_hash is not None:
+            s_set = self._session_clients.get(session_hash)
+            if s_set is not None:
+                s_set.discard(client_id)
+                if not s_set:
+                    self._session_clients.pop(session_hash, None)
+
+    async def close_session_clients(self, session_hash: str, code: int = 4401) -> None:
+        """Cierra inmediatamente los WebSockets ligados a una sesión revocada."""
+        client_ids = list(self._session_clients.get(session_hash, set()))
+        for cid in client_ids:
+            ws = self._clients.get(cid)
+            if ws is not None:
+                try:
+                    await ws.close(code=code)
+                except Exception:
+                    pass
+            self.disconnect(cid)
 
     async def set_state(
         self,
-        user_id: int,
+        client_id: str,
         state: str,
         level: float = 0.0,
         status_text: str | None = None,
     ) -> None:
-        st = self._user_states.setdefault(user_id, self._default_state())
+        st = self._client_states.get(client_id)
+        if st is None:
+            return
         st["state"] = state
         st["level"] = max(0.0, min(1.0, level))
         if status_text is not None:
             st["status_text"] = status_text
-        await self.broadcast(user_id)
+        await self.send_state(client_id)
 
-    async def set_level(self, user_id: int, level: float) -> None:
-        st = self._user_states.setdefault(user_id, self._default_state())
-        st["level"] = max(0.0, min(1.0, level))
-        await self.broadcast(user_id)
-
-    async def _broadcast_payload(self, user_id: int, payload: dict[str, Any]) -> None:
-        conns = self._user_connections.get(user_id)
-        if not conns:
+    async def set_level(self, client_id: str, level: float) -> None:
+        st = self._client_states.get(client_id)
+        if st is None:
             return
-        stale: list[WebSocket] = []
-        for ws in list(conns):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                stale.append(ws)
-        for ws in stale:
-            self.disconnect(ws, user_id)
+        st["level"] = max(0.0, min(1.0, level))
+        await self.send_state(client_id)
 
-    async def broadcast(self, user_id: int) -> None:
-        await self._broadcast_payload(user_id, self._payload(user_id))
+    async def send_state(self, client_id: str) -> None:
+        await self.send_event(client_id, self._payload(client_id))
 
-    async def broadcast_event(self, user_id: int, payload: dict[str, Any]) -> None:
-        await self._broadcast_payload(user_id, payload)
-
-    async def send_to(self, user_id: int, websocket: WebSocket, payload: dict[str, Any]) -> None:
-        """Envía un evento únicamente a la conexión WebSocket que lo originó."""
+    async def send_event(self, client_id: str, payload: dict[str, Any]) -> None:
+        """Envía un evento únicamente al cliente WebSocket específico."""
+        ws = self._clients.get(client_id)
+        if ws is None:
+            return
         try:
-            await websocket.send_json(payload)
+            await ws.send_json(payload)
         except Exception:
-            self.disconnect(websocket, user_id)
+            self.disconnect(client_id)
 
 
-def _request_proto_and_host(request: Request) -> tuple[str, str]:
+def _request_proto_and_host(request_or_ws: Request | WebSocket) -> tuple[str, str]:
     proto = (
-        request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+        request_or_ws.headers.get("x-forwarded-proto")
+        or request_or_ws.url.scheme
+        or "http"
     ).split(",")[0].strip()
     host = (
-        request.headers.get("x-forwarded-host")
-        or request.headers.get("host")
-        or request.url.netloc
+        request_or_ws.headers.get("x-forwarded-host")
+        or request_or_ws.headers.get("host")
+        or request_or_ws.url.netloc
     ).split(",")[0].strip()
     return proto, host
+
+
+def _is_valid_origin(request_or_ws: Request | WebSocket, public_base_url: str) -> bool:
+    origin = request_or_ws.headers.get("origin", "").strip()
+    if not origin:
+        return True
+    parsed_origin = urlparse(origin)
+    origin_host = parsed_origin.netloc.lower()
+    if not origin_host:
+        return False
+
+    _, req_host = _request_proto_and_host(request_or_ws)
+    allowed_hosts = {req_host.lower()}
+    if public_base_url:
+        pub_host = urlparse(public_base_url).netloc.lower()
+        if pub_host:
+            allowed_hosts.add(pub_host)
+    return origin_host in allowed_hosts
 
 
 def _build_redirect_uri(request: Request, public_base_url: str) -> str:
@@ -159,21 +230,30 @@ def _set_session_cookie(response: Response, token: str, request: Request) -> Non
     )
 
 
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    return request.client.host if request.client else "unknown"
+
+
 def create_app(
     hub: FaceHub,
     store: UserStore,
-    on_action: Callable[[UserRecord, dict[str, Any], WebSocket], Awaitable[None]],
+    on_action: Callable[[UserRecord, str, dict[str, Any]], Awaitable[None]],
+    on_client_disconnected: Callable[[str], Awaitable[None]],
     on_profile_updated: Callable[[UserRecord], Awaitable[None]],
     on_history_cleared: Callable[[int], Awaitable[None]],
     google_client_id: str = "",
     google_client_secret: str = "",
     public_base_url: str = "",
 ) -> FastAPI:
-    """Crea la aplicación FastAPI con Google OAuth, perfiles y WebSocket por usuario."""
+    """Crea la aplicación FastAPI con Google OAuth, perfiles, CSRF/Origin y WebSocket aislado."""
     app = FastAPI(title="Chuzy Voice Assistant")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     google_enabled = bool(google_client_id and google_client_secret)
+    rate_limiter = _AuthRateLimiter(max_attempts=12, window_seconds=300)
 
     @app.middleware("http")
     async def disable_static_cache(request: Request, call_next):
@@ -188,6 +268,8 @@ def create_app(
         return store.get_user_by_session(token)
 
     def require_user(request: Request) -> UserRecord:
+        if not _is_valid_origin(request, public_base_url):
+            raise HTTPException(status_code=403, detail="Origen no autorizado.")
         user = get_current_user(request)
         if user is None:
             raise HTTPException(status_code=401, detail="Sesión no iniciada.")
@@ -298,10 +380,16 @@ def create_app(
                 email=str(userinfo.get("email", "")),
                 display_name=str(userinfo.get("name", "")),
                 avatar_url=str(userinfo.get("picture", "")),
+                email_verified=bool(userinfo.get("email_verified", False)),
             )
         except Exception as exc:
             print(f"[Auth Google Error]: {exc}")
             return RedirectResponse(url="/?auth_error=google_failed", status_code=302)
+
+        old_token = request.cookies.get(SESSION_COOKIE, "")
+        if old_token:
+            store.delete_session(old_token)
+            await hub.close_session_clients(hash_session_token(old_token))
 
         session_token = store.create_session(user.id)
         resp = RedirectResponse(url="/", status_code=302)
@@ -315,6 +403,14 @@ def create_app(
         request: Request,
         response: Response,
     ) -> dict[str, Any]:
+        if not _is_valid_origin(request, public_base_url):
+            raise HTTPException(status_code=403, detail="Origen no autorizado.")
+        if not rate_limiter.check_and_record(f"reg:{_client_ip(request)}"):
+            raise HTTPException(
+                status_code=429,
+                detail="Demasiados intentos. Espera unos minutos antes de volver a intentar.",
+            )
+
         try:
             user = store.register_user(
                 username=body.username,
@@ -323,6 +419,11 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        old_token = request.cookies.get(SESSION_COOKIE, "")
+        if old_token:
+            store.delete_session(old_token)
+            await hub.close_session_clients(hash_session_token(old_token))
 
         token = store.create_session(user.id)
         _set_session_cookie(response, token, request)
@@ -334,20 +435,38 @@ def create_app(
         request: Request,
         response: Response,
     ) -> dict[str, Any]:
+        if not _is_valid_origin(request, public_base_url):
+            raise HTTPException(status_code=403, detail="Origen no autorizado.")
+        if not rate_limiter.check_and_record(f"login:{_client_ip(request)}"):
+            raise HTTPException(
+                status_code=429,
+                detail="Demasiados intentos de inicio de sesión. Espera unos minutos.",
+            )
+
         user = store.authenticate(body.username, body.password)
         if user is None:
             raise HTTPException(
                 status_code=401,
                 detail="Usuario o contraseña incorrectos.",
             )
+
+        old_token = request.cookies.get(SESSION_COOKIE, "")
+        if old_token:
+            store.delete_session(old_token)
+            await hub.close_session_clients(hash_session_token(old_token))
+
         token = store.create_session(user.id)
         _set_session_cookie(response, token, request)
         return {"user": user.to_public_dict(), "allowed_voices": list(ALLOWED_VOICES)}
 
     @app.post("/api/auth/logout")
     async def auth_logout(request: Request, response: Response) -> dict[str, bool]:
+        if not _is_valid_origin(request, public_base_url):
+            raise HTTPException(status_code=403, detail="Origen no autorizado.")
         token = request.cookies.get(SESSION_COOKIE, "")
-        store.delete_session(token)
+        if token:
+            store.delete_session(token)
+            await hub.close_session_clients(hash_session_token(token))
         response.delete_cookie(key=SESSION_COOKIE, path="/")
         return {"ok": True}
 
@@ -382,6 +501,11 @@ def create_app(
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
+        if not _is_valid_origin(websocket, public_base_url):
+            await websocket.accept()
+            await websocket.close(code=4403)
+            return
+
         token = websocket.cookies.get(SESSION_COOKIE, "")
         user = store.get_user_by_session(token)
         if user is None:
@@ -389,7 +513,8 @@ def create_app(
             await websocket.close(code=4401)
             return
 
-        await hub.connect(websocket, user.id)
+        session_hash = hash_session_token(token)
+        client_id = await hub.connect(websocket, user.id, session_hash)
         try:
             while True:
                 data = await websocket.receive_json()
@@ -398,10 +523,13 @@ def create_app(
                     if fresh_user is None:
                         await websocket.close(code=4401)
                         break
-                    await on_action(fresh_user, data, websocket)
+                    await on_action(fresh_user, client_id, data)
         except WebSocketDisconnect:
-            hub.disconnect(websocket, user.id)
+            pass
         except Exception:
-            hub.disconnect(websocket, user.id)
+            pass
+        finally:
+            hub.disconnect(client_id)
+            await on_client_disconnected(client_id)
 
     return app

@@ -1,4 +1,4 @@
-"""Punto de entrada principal del asistente de voz tipo LOOI con sesiones por usuario."""
+"""Punto de entrada principal del asistente de voz tipo LOOI con sesiones individuales."""
 
 import argparse
 import asyncio
@@ -14,7 +14,6 @@ import webbrowser
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import uvicorn
-from fastapi import WebSocket
 
 from audio import SpeechRecognizer, TextToSpeechPlayer, is_local_audio_available
 from config import Settings
@@ -96,19 +95,21 @@ def _get_local_ip() -> str:
 
 
 @dataclass
-class UserVoiceSession:
-    """Estado aislado de conversación, TTS y tarea activa para un usuario."""
+class ClientVoiceSession:
+    """Estado completamente aislado por cliente conectado y usuario autenticado."""
 
+    client_id: str
     user: UserRecord
     llm: GeminiAssistant
     tts: TextToSpeechPlayer
     active_task: Optional[asyncio.Task[None]] = None
     stop_event: threading.Event = field(default_factory=threading.Event)
     last_level_sent: float = 0.0
+    greeted: bool = False
 
 
 class AssistantOrchestrator:
-    """Coordina sesiones aisladas Escuchar -> Pensar (Gemini) -> Hablar (TTS) por usuario."""
+    """Coordina sesiones individuales por cliente/usuario y memoria persistente en SQLite."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -131,12 +132,12 @@ class AssistantOrchestrator:
             silence_duration=settings.silence_duration,
             max_record_seconds=settings.max_record_seconds,
         )
-        self._sessions: dict[int, UserVoiceSession] = {}
+        self._sessions: dict[str, ClientVoiceSession] = {}
         self._local_audio_lock = asyncio.Lock()
 
-    def _get_or_create_session(self, user: UserRecord) -> UserVoiceSession:
-        session = self._sessions.get(user.id)
-        if session is None:
+    def _get_or_create_session(self, user: UserRecord, client_id: str) -> ClientVoiceSession:
+        session = self._sessions.get(client_id)
+        if session is None or session.user.id != user.id:
             history = self.store.get_recent_messages(user.id, limit=24)
             llm = GeminiAssistant(
                 api_key=self.settings.gemini_api_key,
@@ -154,65 +155,93 @@ class AssistantOrchestrator:
                 gemini_tts_voice=user.tts_voice or self.settings.gemini_tts_voice,
                 gemini_tts_style=self.settings.gemini_tts_style,
             )
-            session = UserVoiceSession(user=user, llm=llm, tts=tts)
-            self._sessions[user.id] = session
+            session = ClientVoiceSession(
+                client_id=client_id,
+                user=user,
+                llm=llm,
+                tts=tts,
+            )
+            self._sessions[client_id] = session
         else:
             session.user = user
             session.llm.update_user_context(user.display_name, user.custom_notes)
             session.tts.gemini_tts_voice = user.tts_voice or self.settings.gemini_tts_voice
         return session
 
+    async def on_client_disconnected(self, client_id: str) -> None:
+        session = self._sessions.pop(client_id, None)
+        if session is not None and session.active_task is not None and not session.active_task.done():
+            session.stop_event.set()
+            session.active_task.cancel()
+
     async def on_profile_updated(self, user: UserRecord) -> None:
-        session = self._sessions.get(user.id)
-        if session is not None:
-            session.user = user
-            session.llm.update_user_context(user.display_name, user.custom_notes)
-            session.tts.gemini_tts_voice = user.tts_voice or self.settings.gemini_tts_voice
-        await self.hub.set_state(
-            user.id,
-            "idle",
-            0.0,
-            f"Perfil de {user.display_name} guardado",
-        )
+        for cid in self.hub.get_user_client_ids(user.id):
+            session = self._sessions.get(cid)
+            if session is not None:
+                session.user = user
+                session.llm.update_user_context(user.display_name, user.custom_notes)
+                session.tts.gemini_tts_voice = user.tts_voice or self.settings.gemini_tts_voice
+            await self.hub.set_state(
+                cid,
+                "idle",
+                0.0,
+                f"Perfil de {user.display_name} guardado",
+            )
 
     async def on_history_cleared(self, user_id: int) -> None:
-        session = self._sessions.get(user_id)
-        if session is not None:
-            session.llm.reset_conversation()
-        await self.hub.set_state(
-            user_id,
-            "idle",
-            0.0,
-            "Conversación reiniciada. Pulsa Espacio para hablar",
-        )
+        for cid in self.hub.get_user_client_ids(user_id):
+            session = self._sessions.get(cid)
+            if session is not None:
+                session.llm.reset_conversation()
+            await self.hub.set_state(
+                cid,
+                "idle",
+                0.0,
+                "Conversación reiniciada. Pulsa Espacio para hablar",
+            )
 
-    def _make_level_callback(self, session: UserVoiceSession):
-        user_id = session.user.id
+    def _make_level_callback(self, session: ClientVoiceSession):
+        client_id = session.client_id
 
         def _callback(level: float) -> None:
             now = time.monotonic()
             if now - session.last_level_sent < 0.035 and level > 0.0:
                 return
             session.last_level_sent = now
-            asyncio.create_task(self.hub.set_level(user_id, level))
+            asyncio.create_task(self.hub.set_level(client_id, level))
 
         return _callback
 
     async def handle_action(
         self,
         user: UserRecord,
+        client_id: str,
         payload: dict[str, Any],
-        websocket: Optional[WebSocket] = None,
     ) -> None:
-        """Procesa acciones enviadas por un usuario autenticado."""
-        session = self._get_or_create_session(user)
+        """Procesa acciones enviadas por un cliente autenticado."""
+        session = self._get_or_create_session(user, client_id)
         action = str(payload.get("action", "")).strip()
 
-        if action == "toggle_listen":
+        if action == "greet":
+            if session.greeted or (session.active_task is not None and not session.active_task.done()):
+                return
+            session.greeted = True
+            tz_name = str(payload.get("timezone", "") or "").strip()
+            raw_offset = payload.get("utc_offset_minutes")
+            try:
+                utc_offset = int(raw_offset) if raw_offset is not None else None
+            except (TypeError, ValueError):
+                utc_offset = None
+            session.stop_event.clear()
+            session.active_task = asyncio.create_task(
+                self._run_greeting_turn(session, tz_name, utc_offset)
+            )
+
+        elif action == "toggle_listen":
             if self.audio_mode == "browser":
                 return
             if session.active_task is not None and not session.active_task.done():
-                if self.hub.get_state_name(user.id) == "listening":
+                if self.hub.get_state_name(client_id) == "listening":
                     session.stop_event.set()
                 return
 
@@ -233,7 +262,7 @@ class AssistantOrchestrator:
                 utc_offset = int(raw_offset) if raw_offset is not None else None
             except Exception:
                 await self.hub.set_state(
-                    user.id,
+                    client_id,
                     "idle",
                     0.0,
                     "No se pudo leer el audio enviado. Intenta de nuevo",
@@ -244,16 +273,15 @@ class AssistantOrchestrator:
                     session,
                     pcm_bytes,
                     sample_rate,
-                    websocket,
                     tz_name,
                     utc_offset,
                 )
             )
 
         elif action == "speech_ended":
-            if self.hub.get_state_name(user.id) == "speaking":
+            if self.hub.get_state_name(client_id) == "speaking":
                 await self.hub.set_state(
-                    user.id,
+                    client_id,
                     "idle",
                     0.0,
                     "Pulsa Espacio o toca para hablar",
@@ -266,7 +294,7 @@ class AssistantOrchestrator:
                     session.active_task.cancel()
             if self.audio_mode == "browser":
                 await self.hub.set_state(
-                    user.id,
+                    client_id,
                     "idle",
                     0.0,
                     "Pulsa Espacio o toca para hablar",
@@ -276,7 +304,7 @@ class AssistantOrchestrator:
             self.store.clear_messages(user.id)
             session.llm.reset_conversation()
             await self.hub.set_state(
-                user.id,
+                client_id,
                 "idle",
                 0.0,
                 "Conversación reiniciada. Pulsa Espacio para hablar",
@@ -293,23 +321,94 @@ class AssistantOrchestrator:
             return "Ocurrió un error. Revisa la consola y vuelve a intentar"
         return detail if len(detail) <= 95 else f"{detail[:92]}..."
 
-    async def _run_browser_voice_turn(
+    async def _run_greeting_turn(
         self,
-        session: UserVoiceSession,
-        pcm_bytes: bytes,
-        sample_rate: int,
-        websocket: Optional[WebSocket] = None,
+        session: ClientVoiceSession,
         tz_name: str = "",
         utc_offset_minutes: Optional[int] = None,
     ) -> None:
         user = session.user
+        cid = session.client_id
+        first_name = (user.display_name or user.username).split()[0]
         try:
-            await self.hub.set_state(user.id, "thinking", 0.0, "Transcribiendo...")
+            has_history = bool(self.store.get_recent_messages(user.id, limit=1))
+            time_context = _format_user_time(tz_name, utc_offset_minutes)
+            greeting = await session.llm.generate_greeting(
+                is_returning=has_history,
+                time_context=time_context,
+            )
+            print(f"[Chuzy saludo -> {user.username}]: {greeting}")
+
+            try:
+                if self.audio_mode == "browser":
+                    audio_bytes, mime_type = await session.tts.synthesize(greeting)
+                    if audio_bytes:
+                        await self.hub.set_state(cid, "speaking", 0.0, greeting)
+                        await self.hub.send_event(
+                            cid,
+                            {
+                                "type": "speak_audio",
+                                "turn_id": uuid.uuid4().hex,
+                                "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
+                                "mime_type": mime_type,
+                                "text": greeting,
+                                "is_greeting": True,
+                            },
+                        )
+                        return
+                else:
+                    level_cb = self._make_level_callback(session)
+                    async with self._local_audio_lock:
+                        await self.hub.set_state(cid, "speaking", 0.0, greeting)
+                        await session.tts.speak(
+                            greeting,
+                            stop_event=session.stop_event,
+                            on_level=level_cb,
+                        )
+                        await self.hub.set_state(
+                            cid,
+                            "idle",
+                            0.0,
+                            f"Hola {first_name}, pulsa Espacio o toca para hablar",
+                        )
+                        return
+            except Exception as tts_exc:
+                print(f"[Saludo TTS aviso {user.username}]: {tts_exc}")
+
+            await self.hub.set_state(
+                cid,
+                "idle",
+                0.0,
+                f"{greeting} (Pulsa Espacio para hablar)",
+            )
+        except asyncio.CancelledError:
+            await self.hub.set_state(cid, "idle", 0.0, "Pulsa Espacio o toca para hablar")
+        except Exception as exc:
+            print(f"[Saludo aviso {user.username}]: {exc}")
+            await self.hub.set_state(
+                cid,
+                "idle",
+                0.0,
+                f"Hola {first_name}, pulsa Espacio o toca para hablar",
+            )
+
+    async def _run_browser_voice_turn(
+        self,
+        session: ClientVoiceSession,
+        pcm_bytes: bytes,
+        sample_rate: int,
+        tz_name: str = "",
+        utc_offset_minutes: Optional[int] = None,
+    ) -> None:
+        user = session.user
+        cid = session.client_id
+        try:
+            await self.hub.set_state(cid, "thinking", 0.0, "Transcribiendo...")
             user_text = await self.stt.transcribe_pcm(pcm_bytes, sample_rate)
 
             if not user_text.strip():
                 await self.hub.set_state(
-                    user.id,
+                    cid,
                     "idle",
                     0.0,
                     "No te escuché bien. Pulsa Espacio para intentar de nuevo",
@@ -317,7 +416,7 @@ class AssistantOrchestrator:
                 return
 
             print(f"\n[{user.username}]: {user_text}")
-            await self.hub.set_state(user.id, "thinking", 0.0, "Pensando...")
+            await self.hub.set_state(cid, "thinking", 0.0, "Pensando...")
 
             time_context = _format_user_time(tz_name, utc_offset_minutes)
             reply = await session.llm.ask(user_text, time_context=time_context)
@@ -329,28 +428,27 @@ class AssistantOrchestrator:
             audio_bytes, mime_type = await session.tts.synthesize(reply)
             if not audio_bytes:
                 await self.hub.set_state(
-                    user.id,
+                    cid,
                     "idle",
                     0.0,
                     "Pulsa Espacio o toca para hablar",
                 )
                 return
 
-            await self.hub.set_state(user.id, "speaking", 0.0, "Hablando...")
-            event_payload = {
-                "type": "speak_audio",
-                "turn_id": uuid.uuid4().hex,
-                "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
-                "mime_type": mime_type,
-                "text": reply,
-            }
-            if websocket is not None:
-                await self.hub.send_to(user.id, websocket, event_payload)
-            else:
-                await self.hub.broadcast_event(user.id, event_payload)
+            await self.hub.set_state(cid, "speaking", 0.0, "Hablando...")
+            await self.hub.send_event(
+                cid,
+                {
+                    "type": "speak_audio",
+                    "turn_id": uuid.uuid4().hex,
+                    "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
+                    "mime_type": mime_type,
+                    "text": reply,
+                },
+            )
         except asyncio.CancelledError:
             await self.hub.set_state(
-                user.id,
+                cid,
                 "idle",
                 0.0,
                 "Pulsa Espacio o toca para hablar",
@@ -358,19 +456,20 @@ class AssistantOrchestrator:
         except Exception as exc:
             print(f"[Error {user.username}]: {exc}")
             await self.hub.set_state(
-                user.id,
+                cid,
                 "idle",
                 0.0,
                 self._format_hud_error(exc),
             )
 
-    async def _run_voice_turn(self, session: UserVoiceSession) -> None:
+    async def _run_voice_turn(self, session: ClientVoiceSession) -> None:
         user = session.user
+        cid = session.client_id
         level_cb = self._make_level_callback(session)
         try:
             async with self._local_audio_lock:
                 await self.hub.set_state(
-                    user.id,
+                    cid,
                     "listening",
                     0.0,
                     "Escuchando... habla ahora (o Espacio para enviar)",
@@ -382,7 +481,7 @@ class AssistantOrchestrator:
 
                 if not user_text.strip():
                     await self.hub.set_state(
-                        user.id,
+                        cid,
                         "idle",
                         0.0,
                         "No te escuché bien. Pulsa Espacio para intentar de nuevo",
@@ -390,7 +489,7 @@ class AssistantOrchestrator:
                     return
 
                 print(f"\n[{user.username}]: {user_text}")
-                await self.hub.set_state(user.id, "thinking", 0.0, "Pensando...")
+                await self.hub.set_state(cid, "thinking", 0.0, "Pensando...")
 
                 reply = await session.llm.ask(user_text, time_context=_format_user_time())
                 print(f"[Chuzy -> {user.username}]: {reply}")
@@ -399,7 +498,7 @@ class AssistantOrchestrator:
                 self.store.add_message(user.id, "model", reply)
 
                 session.stop_event.clear()
-                await self.hub.set_state(user.id, "speaking", 0.0, "Hablando...")
+                await self.hub.set_state(cid, "speaking", 0.0, "Hablando...")
                 await session.tts.speak(
                     reply,
                     stop_event=session.stop_event,
@@ -407,7 +506,7 @@ class AssistantOrchestrator:
                 )
 
                 await self.hub.set_state(
-                    user.id,
+                    cid,
                     "idle",
                     0.0,
                     "Pulsa Espacio o toca para hablar",
@@ -415,7 +514,7 @@ class AssistantOrchestrator:
         except Exception as exc:
             print(f"[Error {user.username}]: {exc}")
             await self.hub.set_state(
-                user.id,
+                cid,
                 "idle",
                 0.0,
                 self._format_hud_error(exc),
@@ -434,6 +533,7 @@ async def async_main(open_browser: bool) -> None:
         hub=orchestrator.hub,
         store=orchestrator.store,
         on_action=orchestrator.handle_action,
+        on_client_disconnected=orchestrator.on_client_disconnected,
         on_profile_updated=orchestrator.on_profile_updated,
         on_history_cleared=orchestrator.on_history_cleared,
         google_client_id=settings.google_client_id,

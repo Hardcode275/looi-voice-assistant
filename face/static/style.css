@@ -79,6 +79,14 @@ body {
   box-shadow: 0 0 8px #00e5ff;
 }
 
+.user-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid rgba(0, 229, 255, 0.55);
+}
+
 .gear {
   opacity: 0.8;
   font-size: 13px;

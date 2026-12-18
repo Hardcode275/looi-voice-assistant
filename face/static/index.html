@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=3" />
+  <link rel="stylesheet" href="/static/style.css?v=4" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -12,7 +12,8 @@
 
     <div id="user-bar" class="user-bar hidden">
       <button id="profile-btn" class="user-pill" type="button" title="Perfil, memoria y voz">
-        <span class="user-dot"></span>
+        <img id="user-avatar" class="user-avatar hidden" alt="" />
+        <span id="user-dot" class="user-dot"></span>
         <span id="user-name-label">Usuario</span>
         <span class="gear">⚙</span>
       </button>
@@ -65,7 +66,7 @@
 
           <label class="field-label">
             Contraseña
-            <input id="auth-password" type="password" autocomplete="current-password" placeholder="Mínimo 4 caracteres" required />
+            <input id="auth-password" type="password" autocomplete="current-password" placeholder="Mínimo 6 caracteres" required />
           </label>
 
           <p id="auth-error" class="form-error hidden"></p>
@@ -119,6 +120,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=3"></script>
+  <script src="/static/face.js?v=4"></script>
 </body>
 </html>

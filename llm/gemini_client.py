@@ -152,3 +152,44 @@ class GeminiAssistant:
         if last_exc is not None:
             raise last_exc
         raise RuntimeError("No se pudo obtener respuesta de Gemini.")
+
+    async def generate_greeting(
+        self,
+        is_returning: bool = False,
+        time_context: Optional[str] = None,
+    ) -> str:
+        """Genera un saludo breve personalizado usando el nombre registrado del usuario."""
+        name = self._display_name or "amigo"
+        first_name = name.split()[0]
+        if is_returning:
+            prompt = (
+                f"El usuario {name} acaba de iniciar sesión de nuevo. "
+                f"Salúdalo con calidez usando su nombre ({first_name}) en una o dos oraciones muy cortas "
+                "y pregúntale en qué puedes ayudarlo hoy."
+            )
+        else:
+            prompt = (
+                f"El usuario {name} acaba de registrarse e iniciar sesión por primera vez. "
+                f"Preséntate brevemente como Chuzy y salúdalo por su nombre ({first_name}) en una o dos "
+                "oraciones cortas, amigables y seguras."
+            )
+
+        turn_config = self._build_config(
+            f"Fecha y hora actual del usuario: {time_context}" if time_context else None
+        )
+        try:
+            response = await asyncio.to_thread(
+                self._client.models.generate_content,
+                model=self._model,
+                contents=prompt,
+                config=turn_config,
+            )
+            text = _clean_for_speech(response.text or "")
+            if text:
+                return text
+        except Exception:
+            pass
+
+        if is_returning:
+            return f"¡Hola de nuevo, {first_name}! Soy Chuzy, qué gusto verte. ¿En qué te ayudo hoy?"
+        return f"¡Hola, {first_name}! Soy Chuzy, tu asistente personal. ¿En qué puedo ayudarte hoy?"
