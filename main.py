@@ -136,6 +136,8 @@ class AssistantOrchestrator:
     @staticmethod
     def _format_hud_error(exc: Exception) -> str:
         detail = str(exc).strip()
+        if "503" in detail or "UNAVAILABLE" in detail:
+            return "Gemini está saturado temporalmente (503). Intenta de nuevo"
         if not detail:
             return "Ocurrió un error. Revisa la consola y vuelve a intentar"
         return detail if len(detail) <= 95 else f"{detail[:92]}..."

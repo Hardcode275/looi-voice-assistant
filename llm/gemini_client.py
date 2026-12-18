@@ -17,6 +17,13 @@ def _clean_for_speech(text: str) -> str:
 class GeminiAssistant:
     """Gestiona una sesión conversacional con personalidad breve para voz."""
 
+    FALLBACK_MODELS = (
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-3.1-flash-lite-preview",
+    )
+
     def __init__(
         self,
         api_key: str,
@@ -29,24 +36,72 @@ class GeminiAssistant:
         )
         self._model = model
         self._system_instruction = system_instruction
-        self._chat = self._create_chat()
+        self._chat = self._create_chat(self._model)
 
-    def _create_chat(self):
+    def _create_chat(self, model: str, history=None):
         return self._client.chats.create(
-            model=self._model,
+            model=model,
             config=types.GenerateContentConfig(
                 system_instruction=self._system_instruction,
                 temperature=0.7,
                 max_output_tokens=220,
             ),
+            history=history,
         )
 
     def reset_conversation(self) -> None:
         """Reinicia el historial de la conversación."""
-        self._chat = self._create_chat()
+        self._chat = self._create_chat(self._model)
+
+    @staticmethod
+    def _is_retryable_error(exc: Exception) -> bool:
+        msg = str(exc)
+        return any(
+            token in msg
+            for token in (
+                "503",
+                "UNAVAILABLE",
+                "429",
+                "RESOURCE_EXHAUSTED",
+                "404",
+                "NOT_FOUND",
+                "500",
+                "INTERNAL",
+            )
+        )
 
     async def ask(self, prompt: str) -> str:
-        """Envía el texto transcrito a Gemini y devuelve la respuesta limpia."""
-        response = await asyncio.to_thread(self._chat.send_message, prompt)
-        raw_text = response.text or "No pude generar una respuesta en este momento."
-        return _clean_for_speech(raw_text)
+        """Envía el texto transcrito a Gemini con reintentos y respaldo automático."""
+        candidate_models: list[str] = []
+        for m in (self._model, *self.FALLBACK_MODELS):
+            if m and m not in candidate_models:
+                candidate_models.append(m)
+
+        history = self._chat.get_history()
+        last_exc: Exception | None = None
+
+        for idx, model_name in enumerate(candidate_models):
+            attempts = 2 if idx == 0 else 1
+            for attempt in range(attempts):
+                try:
+                    chat = (
+                        self._chat
+                        if model_name == self._model and attempt == 0
+                        else self._create_chat(model_name, history=history)
+                    )
+                    response = await asyncio.to_thread(chat.send_message, prompt)
+                    self._chat = chat
+                    if model_name != self._model:
+                        print(f"[LLM] Respaldo activo: {model_name}")
+                    raw_text = response.text or "No pude generar una respuesta en este momento."
+                    return _clean_for_speech(raw_text)
+                except Exception as exc:
+                    last_exc = exc
+                    if not self._is_retryable_error(exc):
+                        raise
+                    if attempt == 0 and idx == 0:
+                        await asyncio.sleep(0.8)
+
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("No se pudo obtener respuesta de Gemini.")

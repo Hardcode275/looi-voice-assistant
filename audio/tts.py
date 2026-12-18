@@ -163,24 +163,41 @@ class TextToSpeechPlayer:
         mime_type = "audio/wav"
         used_model = self.gemini_tts_model
 
-        for model_name in candidate_models:
-            try:
-                audio_bytes, mime_type = await asyncio.to_thread(
-                    self._synthesize_gemini_sync, text, model_name
-                )
-                used_model = model_name
+        for idx, model_name in enumerate(candidate_models):
+            attempts = 2 if idx == 0 else 1
+            for attempt in range(attempts):
+                try:
+                    audio_bytes, mime_type = await asyncio.to_thread(
+                        self._synthesize_gemini_sync, text, model_name
+                    )
+                    used_model = model_name
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    msg = str(exc)
+                    is_transient_or_missing = any(
+                        token in msg
+                        for token in (
+                            "RESOURCE_EXHAUSTED",
+                            "429",
+                            "NOT_FOUND",
+                            "404",
+                            "UNAVAILABLE",
+                            "503",
+                            "INTERNAL",
+                            "500",
+                            "timed out",
+                            "timeout",
+                        )
+                    )
+                    if not is_transient_or_missing:
+                        raise
+                    if attempt == 0 and ("503" in msg or "UNAVAILABLE" in msg):
+                        await asyncio.sleep(0.7)
+                    else:
+                        break
+            if audio_bytes:
                 break
-            except Exception as exc:
-                last_exc = exc
-                msg = str(exc)
-                is_quota_or_missing = (
-                    "RESOURCE_EXHAUSTED" in msg
-                    or "429" in msg
-                    or "NOT_FOUND" in msg
-                    or "404" in msg
-                )
-                if not is_quota_or_missing:
-                    raise
 
         if not audio_bytes:
             msg = str(last_exc or "")
@@ -188,6 +205,10 @@ class TextToSpeechPlayer:
                 raise RuntimeError(
                     "Se alcanzó la cuota de Gemini TTS (voz Nova). "
                     "Espera a que se renueve o revisa tu plan en Google AI Studio."
+                ) from last_exc
+            if "503" in msg or "UNAVAILABLE" in msg:
+                raise RuntimeError(
+                    "Los servidores de voz de Gemini están saturados (503). Intenta en unos segundos."
                 ) from last_exc
             if last_exc is not None:
                 raise last_exc
