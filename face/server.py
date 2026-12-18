@@ -138,7 +138,10 @@ def _request_proto_and_host(request: Request) -> tuple[str, str]:
 
 def _build_redirect_uri(request: Request, public_base_url: str) -> str:
     if public_base_url:
-        return f"{public_base_url}/api/auth/google/callback"
+        base = public_base_url.rstrip("/")
+        if base.endswith("/api/auth/google/callback"):
+            return base
+        return f"{base}/api/auth/google/callback"
     proto, host = _request_proto_and_host(request)
     return f"{proto}://{host}/api/auth/google/callback"
 
@@ -207,6 +210,7 @@ def create_app(
             "allowed_voices": list(ALLOWED_VOICES),
             "audio_mode": hub.audio_mode,
             "google_oauth_enabled": google_enabled,
+            "google_redirect_uri": _build_redirect_uri(request, public_base_url),
         }
 
     @app.get("/api/auth/google/login")
@@ -216,6 +220,7 @@ def create_app(
 
         oauth_state = secrets.token_urlsafe(24)
         redirect_uri = _build_redirect_uri(request, public_base_url)
+        print(f"[Auth Google] redirect_uri = {redirect_uri}", flush=True)
         params = urlencode(
             {
                 "client_id": google_client_id,
