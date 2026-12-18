@@ -44,7 +44,7 @@ class TextToSpeechPlayer:
         self._genai_client = (
             genai.Client(
                 api_key=gemini_api_key,
-                http_options=types.HttpOptions(api_version="v1beta", timeout=15000),
+                http_options=types.HttpOptions(api_version="v1beta", timeout=12000),
             )
             if gemini_api_key
             else None
@@ -215,45 +215,36 @@ class TextToSpeechPlayer:
         mime_type = "audio/wav"
         used_model = self.gemini_tts_model
 
-        for idx, model_name in enumerate(candidate_models):
-            attempts = 2 if idx == 0 else 1
-            for attempt in range(attempts):
-                try:
-                    audio_bytes, mime_type = await asyncio.to_thread(
-                        self._synthesize_gemini_sync, text, model_name
-                    )
-                    used_model = model_name
-                    break
-                except Exception as exc:
-                    last_exc = exc
-                    msg = str(exc)
-                    is_transient_or_missing = any(
-                        token in msg
-                        for token in (
-                            "RESOURCE_EXHAUSTED",
-                            "429",
-                            "NOT_FOUND",
-                            "404",
-                            "UNAVAILABLE",
-                            "503",
-                            "DEADLINE_EXCEEDED",
-                            "504",
-                            "INTERNAL",
-                            "500",
-                            "timed out",
-                            "timeout",
-                        )
-                    )
-                    if not is_transient_or_missing:
-                        raise
-                    if attempt == 0 and any(
-                        t in msg for t in ("503", "UNAVAILABLE", "504", "DEADLINE_EXCEEDED")
-                    ):
-                        await asyncio.sleep(0.7)
-                    else:
-                        break
-            if audio_bytes:
+        for model_name in candidate_models:
+            try:
+                audio_bytes, mime_type = await asyncio.wait_for(
+                    asyncio.to_thread(self._synthesize_gemini_sync, text, model_name),
+                    timeout=13.0,
+                )
+                used_model = model_name
                 break
+            except Exception as exc:
+                last_exc = exc
+                msg = str(exc)
+                is_transient_or_missing = isinstance(exc, asyncio.TimeoutError) or any(
+                    token in msg
+                    for token in (
+                        "RESOURCE_EXHAUSTED",
+                        "429",
+                        "NOT_FOUND",
+                        "404",
+                        "UNAVAILABLE",
+                        "503",
+                        "DEADLINE_EXCEEDED",
+                        "504",
+                        "INTERNAL",
+                        "500",
+                        "timed out",
+                        "timeout",
+                    )
+                )
+                if not is_transient_or_missing:
+                    raise
 
         if not audio_bytes:
             # Respaldo de emergencia con Edge TTS si todos los modelos Gemini TTS están saturados o sin cuota

@@ -423,9 +423,13 @@ class AssistantOrchestrator:
     ) -> None:
         user = session.user
         cid = session.client_id
+        t_start = time.monotonic()
         try:
             await self.hub.set_state(cid, "thinking", 0.0, "Transcribiendo...")
-            user_text = await self.stt.transcribe_pcm(pcm_bytes, sample_rate)
+            user_text = await asyncio.wait_for(
+                self.stt.transcribe_pcm(pcm_bytes, sample_rate),
+                timeout=14.0,
+            )
 
             if not user_text.strip():
                 await self.hub.set_state(
@@ -436,17 +440,24 @@ class AssistantOrchestrator:
                 )
                 return
 
-            print(f"\n[{user.username}]: {user_text}")
+            print(f"\n[{user.username}]: {user_text}", flush=True)
             await self.hub.set_state(cid, "thinking", 0.0, "Pensando...")
 
             time_context = _format_user_time(tz_name, utc_offset_minutes)
-            reply = await session.llm.ask(user_text, time_context=time_context)
-            print(f"[Chuzy -> {user.username}]: {reply}")
+            reply = await asyncio.wait_for(
+                session.llm.ask(user_text, time_context=time_context),
+                timeout=18.0,
+            )
+            print(f"[Chuzy -> {user.username}]: {reply}", flush=True)
 
             self.store.add_message(user.id, "user", user_text)
             self.store.add_message(user.id, "model", reply)
 
-            audio_bytes, mime_type = await session.tts.synthesize(reply)
+            await self.hub.set_state(cid, "thinking", 0.0, "Generando voz...")
+            audio_bytes, mime_type = await asyncio.wait_for(
+                session.tts.synthesize(reply),
+                timeout=18.0,
+            )
             if not audio_bytes:
                 await self.hub.set_state(
                     cid,
@@ -456,6 +467,10 @@ class AssistantOrchestrator:
                 )
                 return
 
+            print(
+                f"[Turn OK {user.username}] total={time.monotonic()-t_start:.2f}s bytes={len(audio_bytes)}",
+                flush=True,
+            )
             await self.hub.set_state(cid, "speaking", 0.0, "Hablando...")
             await self.hub.send_event(
                 cid,
@@ -466,6 +481,14 @@ class AssistantOrchestrator:
                     "mime_type": mime_type,
                     "text": reply,
                 },
+            )
+        except asyncio.TimeoutError:
+            print(f"[Timeout {user.username}] after {time.monotonic()-t_start:.2f}s", flush=True)
+            await self.hub.set_state(
+                cid,
+                "idle",
+                0.0,
+                "Tardó demasiado en responder. Pulsa Espacio o toca para hablar",
             )
         except asyncio.CancelledError:
             await self.hub.set_state(

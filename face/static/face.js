@@ -885,7 +885,7 @@
           if (remote.state === "thinking") {
             forceStopAndReset("Tardó demasiado en responder. Pulsa Espacio para hablar de nuevo");
           }
-        }, 25000);
+        }, 35000);
       }
     } else {
       clearThinkingWatchdog();
@@ -942,6 +942,9 @@
   }
 
   window.addEventListener("keydown", (event) => {
+    if (currentUser) {
+      unlockAudioContext();
+    }
     if (event.code === "Escape" && !profileOverlay.classList.contains("hidden")) {
       profileOverlay.classList.add("hidden");
       return;

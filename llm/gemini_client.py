@@ -19,6 +19,7 @@ class GeminiAssistant:
     """Gestiona una sesión conversacional por usuario con historial persistente."""
 
     FALLBACK_MODELS = (
+        "gemini-3.1-flash-lite",
         "gemini-3.5-flash-lite",
         "gemini-3.8-flash",
         "gemini-3.5-flash",
@@ -36,9 +37,10 @@ class GeminiAssistant:
     ) -> None:
         self._client = genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(timeout=18000),
+            http_options=types.HttpOptions(timeout=12000),
         )
         self._model = model
+        self._active_model = model
         self._system_instruction = system_instruction
         self._display_name = display_name.strip()
         self._custom_notes = custom_notes.strip()
@@ -93,7 +95,7 @@ class GeminiAssistant:
 
     def reset_conversation(self) -> None:
         """Reinicia el historial de la conversación en memoria."""
-        self._chat = self._create_chat(self._model)
+        self._chat = self._create_chat(self._active_model)
 
     @staticmethod
     def _is_retryable_error(exc: Exception) -> bool:
@@ -117,9 +119,9 @@ class GeminiAssistant:
         )
 
     async def ask(self, prompt: str, time_context: Optional[str] = None) -> str:
-        """Envía el texto transcrito a Gemini con reintentos, respaldo y contexto del usuario."""
+        """Envía el texto transcrito a Gemini con failover rápido y contexto del usuario."""
         candidate_models: list[str] = []
-        for m in (self._model, *self.FALLBACK_MODELS):
+        for m in (self._active_model, self._model, *self.FALLBACK_MODELS):
             if m and m not in candidate_models:
                 candidate_models.append(m)
 
@@ -129,29 +131,27 @@ class GeminiAssistant:
         )
         last_exc: Exception | None = None
 
-        for idx, model_name in enumerate(candidate_models):
-            attempts = 2 if idx == 0 else 1
-            for attempt in range(attempts):
-                try:
-                    chat = (
-                        self._chat
-                        if model_name == self._model and attempt == 0
-                        else self._create_chat(model_name, history=history)
-                    )
-                    response = await asyncio.to_thread(
-                        chat.send_message, prompt, config=turn_config
-                    )
-                    self._chat = chat
-                    if model_name != self._model:
-                        print(f"[LLM] Respaldo activo: {model_name}")
-                    raw_text = response.text or "No pude generar una respuesta en este momento."
-                    return _clean_for_speech(raw_text)
-                except Exception as exc:
-                    last_exc = exc
-                    if not self._is_retryable_error(exc):
-                        raise
-                    if attempt == 0 and idx == 0:
-                        await asyncio.sleep(0.8)
+        for model_name in candidate_models:
+            try:
+                chat = (
+                    self._chat
+                    if model_name == self._active_model
+                    else self._create_chat(model_name, history=history)
+                )
+                response = await asyncio.to_thread(
+                    chat.send_message, prompt, config=turn_config
+                )
+                self._chat = chat
+                if model_name != self._active_model:
+                    print(f"[LLM] Cambiando a modelo rápido: {model_name}", flush=True)
+                    self._active_model = model_name
+                raw_text = response.text or "No pude generar una respuesta en este momento."
+                return _clean_for_speech(raw_text)
+            except Exception as exc:
+                last_exc = exc
+                print(f"[LLM] {model_name} falló ({type(exc).__name__}): {str(exc)[:120]}", flush=True)
+                if not self._is_retryable_error(exc):
+                    raise
 
         if last_exc is not None:
             raise last_exc
