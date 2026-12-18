@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=4" />
+  <link rel="stylesheet" href="/static/style.css?v=5" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -30,6 +30,9 @@
       <button id="talk-btn" class="talk-pill" type="button">
         <span class="dot" id="state-dot"></span>
         <span id="status-label">Inicia sesión para hablar con Chuzy</span>
+      </button>
+      <button id="stop-reset-btn" class="stop-reset-pill hidden" type="button" title="Detener proceso y reiniciar para volver a hablar">
+        ⏹ Parar y reiniciar
       </button>
     </div>
 
@@ -120,6 +123,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=4"></script>
+  <script src="/static/face.js?v=5"></script>
 </body>
 </html>

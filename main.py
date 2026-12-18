@@ -103,6 +103,7 @@ class ClientVoiceSession:
     llm: GeminiAssistant
     tts: TextToSpeechPlayer
     active_task: Optional[asyncio.Task[None]] = None
+    greeting_task: Optional[asyncio.Task[None]] = None
     stop_event: threading.Event = field(default_factory=threading.Event)
     last_level_sent: float = 0.0
     greeted: bool = False
@@ -170,9 +171,16 @@ class AssistantOrchestrator:
 
     async def on_client_disconnected(self, client_id: str) -> None:
         session = self._sessions.pop(client_id, None)
-        if session is not None and session.active_task is not None and not session.active_task.done():
+        if session is not None:
             session.stop_event.set()
-            session.active_task.cancel()
+            for task in (session.greeting_task, session.active_task):
+                if task is not None and not task.done():
+                    task.cancel()
+
+    @staticmethod
+    def _cancel_task(task: Optional[asyncio.Task[None]]) -> None:
+        if task is not None and not task.done():
+            task.cancel()
 
     async def on_profile_updated(self, user: UserRecord) -> None:
         for cid in self.hub.get_user_client_ids(user.id):
@@ -233,13 +241,14 @@ class AssistantOrchestrator:
             except (TypeError, ValueError):
                 utc_offset = None
             session.stop_event.clear()
-            session.active_task = asyncio.create_task(
+            session.greeting_task = asyncio.create_task(
                 self._run_greeting_turn(session, tz_name, utc_offset)
             )
 
         elif action == "toggle_listen":
             if self.audio_mode == "browser":
                 return
+            self._cancel_task(session.greeting_task)
             if session.active_task is not None and not session.active_task.done():
                 if self.hub.get_state_name(client_id) == "listening":
                     session.stop_event.set()
@@ -249,10 +258,21 @@ class AssistantOrchestrator:
             session.active_task = asyncio.create_task(self._run_voice_turn(session))
 
         elif action == "browser_audio":
+            # El usuario habló: cancelamos saludo o turno previo colgado para nunca quedar atrapados
+            session.stop_event.set()
+            self._cancel_task(session.greeting_task)
             if session.active_task is not None and not session.active_task.done():
-                return
+                session.active_task.cancel()
+            session.stop_event.clear()
+
             pcm_b64 = str(payload.get("pcm_b64", ""))
             if not pcm_b64:
+                await self.hub.set_state(
+                    client_id,
+                    "idle",
+                    0.0,
+                    "No se recibió audio. Pulsa Espacio para intentar de nuevo",
+                )
                 return
             try:
                 pcm_bytes = base64.b64decode(pcm_b64)
@@ -287,18 +307,19 @@ class AssistantOrchestrator:
                     "Pulsa Espacio o toca para hablar",
                 )
 
-        elif action == "interrupt":
+        elif action in ("interrupt", "stop_and_reset"):
+            session.stop_event.set()
+            self._cancel_task(session.greeting_task)
             if session.active_task is not None and not session.active_task.done():
-                session.stop_event.set()
-                if self.audio_mode == "browser":
-                    session.active_task.cancel()
-            if self.audio_mode == "browser":
-                await self.hub.set_state(
-                    client_id,
-                    "idle",
-                    0.0,
-                    "Pulsa Espacio o toca para hablar",
-                )
+                session.active_task.cancel()
+            session.active_task = None
+            session.greeting_task = None
+            status_msg = (
+                "Proceso detenido. Pulsa Espacio o toca para hablar"
+                if action == "stop_and_reset"
+                else "Pulsa Espacio o toca para hablar"
+            )
+            await self.hub.set_state(client_id, "idle", 0.0, status_msg)
 
         elif action == "reset":
             self.store.clear_messages(user.id)

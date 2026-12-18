@@ -36,7 +36,7 @@ class GeminiAssistant:
     ) -> None:
         self._client = genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(timeout=35000),
+            http_options=types.HttpOptions(timeout=18000),
         )
         self._model = model
         self._system_instruction = system_instruction

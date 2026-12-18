@@ -3,6 +3,7 @@
   const ctx = canvas.getContext("2d");
   const stage = document.getElementById("stage");
   const talkBtn = document.getElementById("talk-btn");
+  const stopResetBtn = document.getElementById("stop-reset-btn");
   const statusLabel = document.getElementById("status-label");
   const stateDot = document.getElementById("state-dot");
   const fullscreenBtn = document.getElementById("fullscreen-btn");
@@ -41,6 +42,7 @@
   let googleOauthEnabled = false;
   let hasSentGreeting = false;
   let pendingGreetingAudio = null;
+  let thinkingWatchdogId = null;
 
   const CYAN = "#00E5FF";
   const BG = "#000000";
@@ -242,24 +244,32 @@
     const pcmB64 = int16ArrayToBase64(recordedChunks);
     recordedChunks = [];
     preRollChunks = [];
+
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      remote.state = "idle";
+      remote.level = 0;
+      remote.statusText = "Reconectando... espera un segundo y vuelve a hablar";
+      updateHud();
+      connectWebSocket();
+      return;
+    }
+
     remote.state = "thinking";
     remote.level = 0;
     remote.statusText = "Transcribiendo...";
     updateHud();
 
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      let tzName = "";
-      try {
-        tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-      } catch (_) {}
-      ws.send(JSON.stringify({
-        action: "browser_audio",
-        pcm_b64: pcmB64,
-        sample_rate: TARGET_SAMPLE_RATE,
-        timezone: tzName,
-        utc_offset_minutes: new Date().getTimezoneOffset(),
-      }));
-    }
+    let tzName = "";
+    try {
+      tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch (_) {}
+    ws.send(JSON.stringify({
+      action: "browser_audio",
+      pcm_b64: pcmB64,
+      sample_rate: TARGET_SAMPLE_RATE,
+      timezone: tzName,
+      utc_offset_minutes: new Date().getTimezoneOffset(),
+    }));
   }
 
   async function startBrowserRecording() {
@@ -745,9 +755,78 @@
     }
   }
 
+  function clearThinkingWatchdog() {
+    if (thinkingWatchdogId !== null) {
+      clearTimeout(thinkingWatchdogId);
+      thinkingWatchdogId = null;
+    }
+  }
+
+  function forceStopAndReset(statusMsg = "Proceso detenido. Pulsa Espacio o toca para hablar") {
+    clearThinkingWatchdog();
+    pendingGreetingAudio = null;
+    if (isRecording) {
+      isRecording = false;
+      cleanupRecorderNodes();
+      recordedChunks = [];
+      preRollChunks = [];
+    }
+    playbackGeneration++;
+    cancelAnimationFrame(levelRafId);
+    levelRafId = null;
+    if (activeSource) {
+      activeSource.onended = null;
+      try { activeSource.stop(); } catch (_) {}
+      try { activeSource.disconnect(); } catch (_) {}
+      activeSource = null;
+    }
+    if (activeAnalyser) {
+      try { activeAnalyser.disconnect(); } catch (_) {}
+      activeAnalyser = null;
+    }
+    isPlayingAudio = false;
+    remote.level = 0;
+    remote.state = "idle";
+    remote.statusText = statusMsg;
+    updateHud();
+
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      sendAction("stop_and_reset");
+    } else if (currentUser) {
+      connectWebSocket();
+    }
+  }
+
+  stopResetBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    forceStopAndReset();
+  });
+
   function updateHud() {
     statusLabel.textContent = remote.statusText;
     stateDot.classList.toggle("listening", remote.state === "listening");
+
+    const showStopReset = Boolean(currentUser) && (
+      remote.state === "listening" ||
+      remote.state === "thinking" ||
+      remote.state === "speaking" ||
+      isRecording ||
+      isPlayingAudio
+    );
+    stopResetBtn.classList.toggle("hidden", !showStopReset);
+
+    if (remote.state === "thinking") {
+      if (thinkingWatchdogId === null) {
+        thinkingWatchdogId = setTimeout(() => {
+          thinkingWatchdogId = null;
+          if (remote.state === "thinking") {
+            forceStopAndReset("Tardó demasiado en responder. Pulsa Espacio para hablar de nuevo");
+          }
+        }, 25000);
+      }
+    } else {
+      clearThinkingWatchdog();
+    }
   }
 
   function isModalOrTyping(event) {
@@ -816,12 +895,11 @@
       toggleFullscreen();
     } else if ((event.key === "r" || event.key === "R") && remote.state === "idle") {
       sendAction("reset");
-    } else if (event.code === "Escape" && remote.state === "speaking") {
-      if (remote.audioMode === "browser") {
-        stopBrowserPlayback(true);
-      } else {
-        sendAction("interrupt");
-      }
+    } else if (
+      event.code === "Escape" &&
+      (remote.state === "speaking" || remote.state === "thinking" || remote.state === "listening" || isRecording || isPlayingAudio)
+    ) {
+      forceStopAndReset();
     }
   });
 

@@ -120,7 +120,12 @@ class SpeechRecognizer:
                     f"Error en el servicio de reconocimiento de voz: {exc}"
                 ) from exc
 
-        return await asyncio.to_thread(_transcribe)
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(_transcribe), timeout=15.0)
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError(
+                "El reconocimiento de voz tardó demasiado. Intenta hablar de nuevo."
+            ) from exc
 
     async def listen_and_transcribe(
         self,

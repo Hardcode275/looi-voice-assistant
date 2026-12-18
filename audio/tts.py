@@ -8,6 +8,7 @@ import threading
 from typing import Callable, Optional
 import wave
 
+import edge_tts
 from google import genai
 from google.genai import types
 import numpy as np
@@ -43,7 +44,7 @@ class TextToSpeechPlayer:
         self._genai_client = (
             genai.Client(
                 api_key=gemini_api_key,
-                http_options=types.HttpOptions(api_version="v1beta", timeout=35000),
+                http_options=types.HttpOptions(api_version="v1beta", timeout=15000),
             )
             if gemini_api_key
             else None
@@ -190,8 +191,16 @@ class TextToSpeechPlayer:
             if on_level is not None:
                 on_level(0.0)
 
+    async def _synthesize_edge_mp3(self, text: str) -> bytes:
+        communicate = edge_tts.Communicate(text=text, voice=self.voice)
+        audio_buffer = bytearray()
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                audio_buffer.extend(chunk["data"])
+        return bytes(audio_buffer)
+
     async def synthesize(self, text: str) -> tuple[bytes, str]:
-        """Sintetiza el texto usando exclusivamente la voz configurada de Gemini TTS (Nova)."""
+        """Sintetiza el texto con Gemini TTS (con respaldo automático si se agota la cuota)."""
         if not text.strip():
             return b"", "audio/wav"
 
@@ -247,6 +256,15 @@ class TextToSpeechPlayer:
                 break
 
         if not audio_bytes:
+            # Respaldo de emergencia con Edge TTS si todos los modelos Gemini TTS están saturados o sin cuota
+            try:
+                mp3_bytes = await asyncio.wait_for(self._synthesize_edge_mp3(text), timeout=12.0)
+                if mp3_bytes:
+                    print(f"[TTS] Respaldo Edge TTS ({self.voice})", flush=True)
+                    return mp3_bytes, "audio/mpeg"
+            except Exception:
+                pass
+
             msg = str(last_exc or "")
             if "RESOURCE_EXHAUSTED" in msg or "429" in msg:
                 raise RuntimeError(
