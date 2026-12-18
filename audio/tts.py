@@ -32,7 +32,7 @@ class TextToSpeechPlayer:
         provider: str = "gemini",
         gemini_api_key: str = "",
         gemini_tts_model: str = "gemini-3.8-flash-tts",
-        gemini_tts_voice: str = "Puck",
+        gemini_tts_voice: str = "Orus",
         gemini_tts_style: str = "",
     ) -> None:
         self.voice = voice
@@ -60,7 +60,7 @@ class TextToSpeechPlayer:
             raise RuntimeError("No hay cliente de Gemini configurado para TTS.")
 
         target_model = (model or self.gemini_tts_model).strip()
-        voice_name = (self.gemini_tts_voice or "Puck").strip() or "Puck"
+        voice_name = (self.gemini_tts_voice or "Orus").strip() or "Orus"
 
         # En gemini-3.8-flash-tts usamos Interactions API para aplicar speech_metadata.style
         if self.gemini_tts_style and target_model.startswith("gemini-3.8"):
@@ -195,7 +195,7 @@ class TextToSpeechPlayer:
         if not text.strip():
             return b"", "audio/wav"
 
-        voice_name = (self.gemini_tts_voice or "Puck").strip() or "Puck"
+        voice_name = (self.gemini_tts_voice or "Orus").strip() or "Orus"
         candidate_models: list[str] = []
         for m in (self.gemini_tts_model, *self.FALLBACK_GEMINI_TTS_MODELS):
             if m and m not in candidate_models:

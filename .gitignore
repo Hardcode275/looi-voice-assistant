@@ -3,6 +3,12 @@
 .env.*
 !.env.example
 
+# Datos locales de usuarios (SQLite)
+data/
+*.db
+*.db-shm
+*.db-wal
+
 # Python
 __pycache__/
 *.py[cod]

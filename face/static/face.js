@@ -7,6 +7,35 @@
   const stateDot = document.getElementById("state-dot");
   const fullscreenBtn = document.getElementById("fullscreen-btn");
 
+  const userBar = document.getElementById("user-bar");
+  const profileBtn = document.getElementById("profile-btn");
+  const userNameLabel = document.getElementById("user-name-label");
+  const logoutBtn = document.getElementById("logout-btn");
+
+  const authOverlay = document.getElementById("auth-overlay");
+  const tabLogin = document.getElementById("tab-login");
+  const tabRegister = document.getElementById("tab-register");
+  const authForm = document.getElementById("auth-form");
+  const authUsername = document.getElementById("auth-username");
+  const registerNameWrap = document.getElementById("register-name-wrap");
+  const authDisplayName = document.getElementById("auth-display-name");
+  const authPassword = document.getElementById("auth-password");
+  const authError = document.getElementById("auth-error");
+  const authSubmit = document.getElementById("auth-submit");
+
+  const profileOverlay = document.getElementById("profile-overlay");
+  const profileCloseBtn = document.getElementById("profile-close-btn");
+  const profileUsernameSub = document.getElementById("profile-username-sub");
+  const profileForm = document.getElementById("profile-form");
+  const profileDisplayName = document.getElementById("profile-display-name");
+  const profileVoice = document.getElementById("profile-voice");
+  const profileNotes = document.getElementById("profile-notes");
+  const profileMsg = document.getElementById("profile-msg");
+  const clearHistoryBtn = document.getElementById("clear-history-btn");
+
+  let authMode = "login"; // login | register
+  let currentUser = null;
+
   const CYAN = "#00E5FF";
   const BG = "#000000";
 
@@ -404,7 +433,174 @@
     }
   }
 
+  function setAuthMode(mode) {
+    authMode = mode;
+    tabLogin.classList.toggle("active", mode === "login");
+    tabRegister.classList.toggle("active", mode === "register");
+    registerNameWrap.classList.toggle("hidden", mode !== "register");
+    authPassword.autocomplete = mode === "register" ? "new-password" : "current-password";
+    authSubmit.textContent = mode === "register" ? "Crear cuenta" : "Entrar";
+    authError.classList.add("hidden");
+  }
+
+  function showAuthOverlay() {
+    currentUser = null;
+    userBar.classList.add("hidden");
+    profileOverlay.classList.add("hidden");
+    authOverlay.classList.remove("hidden");
+    remote.state = "idle";
+    remote.level = 0;
+    remote.statusText = "Inicia sesión para hablar con Chuzy";
+    updateHud();
+    if (ws) {
+      ws.onclose = null;
+      try { ws.close(); } catch (_) {}
+      ws = null;
+    }
+  }
+
+  function applyAuthenticatedUser(user) {
+    currentUser = user;
+    userNameLabel.textContent = user.display_name || user.username;
+    userBar.classList.remove("hidden");
+    authOverlay.classList.add("hidden");
+    remote.statusText = `Hola ${user.display_name || user.username}, pulsa Espacio para hablar`;
+    updateHud();
+    connectWebSocket();
+  }
+
+  function openProfileModal() {
+    if (!currentUser) return;
+    profileUsernameSub.textContent = `@${currentUser.username}`;
+    profileDisplayName.value = currentUser.display_name || "";
+    profileVoice.value = currentUser.tts_voice || "Orus";
+    profileNotes.value = currentUser.custom_notes || "";
+    profileMsg.classList.add("hidden");
+    profileOverlay.classList.remove("hidden");
+  }
+
+  async function apiJson(url, options = {}) {
+    const resp = await fetch(url, {
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.detail || "Ocurrió un error en la solicitud.");
+    }
+    return data;
+  }
+
+  async function bootstrapAuth() {
+    try {
+      const data = await apiJson("/api/auth/me");
+      if (data.audio_mode) remote.audioMode = data.audio_mode;
+      if (data.authenticated && data.user) {
+        applyAuthenticatedUser(data.user);
+      } else {
+        showAuthOverlay();
+      }
+    } catch (_) {
+      showAuthOverlay();
+    }
+  }
+
+  tabLogin.addEventListener("click", () => setAuthMode("login"));
+  tabRegister.addEventListener("click", () => setAuthMode("register"));
+
+  authForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    authError.classList.add("hidden");
+    authSubmit.disabled = true;
+    try {
+      const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+      const payload = {
+        username: authUsername.value.trim(),
+        password: authPassword.value,
+      };
+      if (authMode === "register") {
+        payload.display_name = authDisplayName.value.trim();
+      }
+      const data = await apiJson(endpoint, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      authPassword.value = "";
+      applyAuthenticatedUser(data.user);
+    } catch (err) {
+      authError.textContent = err.message;
+      authError.classList.remove("hidden");
+    } finally {
+      authSubmit.disabled = false;
+    }
+  });
+
+  profileBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openProfileModal();
+  });
+
+  profileCloseBtn.addEventListener("click", () => {
+    profileOverlay.classList.add("hidden");
+  });
+
+  profileOverlay.addEventListener("click", (event) => {
+    if (event.target === profileOverlay) {
+      profileOverlay.classList.add("hidden");
+    }
+  });
+
+  authOverlay.addEventListener("click", (event) => {
+    event.stopPropagation();
+  });
+
+  profileForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    profileMsg.classList.add("hidden");
+    try {
+      const data = await apiJson("/api/profile", {
+        method: "PUT",
+        body: JSON.stringify({
+          display_name: profileDisplayName.value.trim(),
+          tts_voice: profileVoice.value,
+          custom_notes: profileNotes.value.trim(),
+        }),
+      });
+      currentUser = data.user;
+      userNameLabel.textContent = currentUser.display_name || currentUser.username;
+      profileMsg.textContent = "Perfil y memoria guardados.";
+      profileMsg.classList.remove("hidden");
+    } catch (err) {
+      profileMsg.textContent = err.message;
+      profileMsg.classList.remove("hidden");
+    }
+  });
+
+  clearHistoryBtn.addEventListener("click", async () => {
+    profileMsg.classList.add("hidden");
+    try {
+      await apiJson("/api/history/clear", { method: "POST" });
+      profileMsg.textContent = "Tu historial de conversación fue reiniciado.";
+      profileMsg.classList.remove("hidden");
+    } catch (err) {
+      profileMsg.textContent = err.message;
+      profileMsg.classList.remove("hidden");
+    }
+  });
+
+  logoutBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    if (isRecording) stopBrowserRecording(true);
+    if (isPlayingAudio) stopBrowserPlayback(false);
+    try {
+      await apiJson("/api/auth/logout", { method: "POST" });
+    } catch (_) {}
+    showAuthOverlay();
+  });
+
   function connectWebSocket() {
+    if (!currentUser) return;
     clearTimeout(reconnectTimer);
     if (ws) {
       if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
@@ -442,7 +638,12 @@
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
+      if (event.code === 4401) {
+        showAuthOverlay();
+        return;
+      }
+      if (!currentUser) return;
       statusLabel.textContent = "Reconectando con el asistente...";
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(connectWebSocket, 1500);
@@ -460,7 +661,22 @@
     stateDot.classList.toggle("listening", remote.state === "listening");
   }
 
+  function isModalOrTyping(event) {
+    if (!authOverlay.classList.contains("hidden") || !profileOverlay.classList.contains("hidden")) {
+      return true;
+    }
+    const tag = event && event.target && event.target.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  }
+
   function triggerInteraction() {
+    if (!currentUser) {
+      showAuthOverlay();
+      return;
+    }
+    if (!authOverlay.classList.contains("hidden") || !profileOverlay.classList.contains("hidden")) {
+      return;
+    }
     if (remote.audioMode === "browser") {
       if (isPlayingAudio || remote.state === "speaking") {
         stopBrowserPlayback(true);
@@ -488,6 +704,13 @@
   }
 
   window.addEventListener("keydown", (event) => {
+    if (event.code === "Escape" && !profileOverlay.classList.contains("hidden")) {
+      profileOverlay.classList.add("hidden");
+      return;
+    }
+    if (isModalOrTyping(event)) {
+      return;
+    }
     if (event.code === "Space") {
       event.preventDefault();
       if (!event.repeat) {
@@ -1004,6 +1227,6 @@
     requestAnimationFrame(render);
   }
 
-  connectWebSocket();
+  bootstrapAuth();
   requestAnimationFrame(render);
 })();

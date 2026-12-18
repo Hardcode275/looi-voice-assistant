@@ -10,6 +10,17 @@
   <main id="stage" aria-label="Rostro del asistente">
     <canvas id="face-canvas"></canvas>
 
+    <div id="user-bar" class="user-bar hidden">
+      <button id="profile-btn" class="user-pill" type="button" title="Perfil, memoria y voz">
+        <span class="user-dot"></span>
+        <span id="user-name-label">Usuario</span>
+        <span class="gear">⚙</span>
+      </button>
+      <button id="logout-btn" class="user-pill logout-pill" type="button" title="Cerrar sesión">
+        Salir
+      </button>
+    </div>
+
     <button id="fullscreen-btn" class="corner-btn" title="Pantalla completa (F)" aria-label="Pantalla completa">
       ⛶
     </button>
@@ -17,9 +28,86 @@
     <div id="hud">
       <button id="talk-btn" class="talk-pill" type="button">
         <span class="dot" id="state-dot"></span>
-        <span id="status-label">Pulsa Espacio o toca para hablar</span>
+        <span id="status-label">Inicia sesión para hablar con Chuzy</span>
       </button>
     </div>
+
+    <!-- Modal de Inicio de Sesión / Registro -->
+    <section id="auth-overlay" class="modal-overlay hidden" aria-label="Inicio de sesión">
+      <div class="modal-card">
+        <h1 class="modal-title">Chuzy</h1>
+        <p class="modal-subtitle">Tu asistente personal con memoria e historial propio</p>
+
+        <div class="tab-row">
+          <button id="tab-login" class="tab-btn active" type="button">Iniciar sesión</button>
+          <button id="tab-register" class="tab-btn" type="button">Crear cuenta</button>
+        </div>
+
+        <form id="auth-form" class="modal-form">
+          <label class="field-label">
+            Usuario
+            <input id="auth-username" type="text" autocomplete="username" placeholder="ej. harol" required />
+          </label>
+
+          <label id="register-name-wrap" class="field-label hidden">
+            ¿Cómo quieres que te llame Chuzy?
+            <input id="auth-display-name" type="text" autocomplete="name" placeholder="ej. Harol" />
+          </label>
+
+          <label class="field-label">
+            Contraseña
+            <input id="auth-password" type="password" autocomplete="current-password" placeholder="Mínimo 4 caracteres" required />
+          </label>
+
+          <p id="auth-error" class="form-error hidden"></p>
+
+          <button id="auth-submit" class="primary-btn" type="submit">Entrar</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Modal de Perfil, Voz y Memoria Personal -->
+    <section id="profile-overlay" class="modal-overlay hidden" aria-label="Perfil de usuario">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title-sm">Tu perfil con Chuzy</h2>
+            <p id="profile-username-sub" class="modal-subtitle-sm">@usuario</p>
+          </div>
+          <button id="profile-close-btn" class="close-x" type="button" aria-label="Cerrar">✕</button>
+        </div>
+
+        <form id="profile-form" class="modal-form">
+          <label class="field-label">
+            Cómo te llama Chuzy
+            <input id="profile-display-name" type="text" maxlength="48" required />
+          </label>
+
+          <label class="field-label">
+            Voz de Chuzy
+            <select id="profile-voice">
+              <option value="Orus">Orus — Amigable y firme (Recomendada)</option>
+              <option value="Kore">Kore — Clara y firme</option>
+              <option value="Charon">Charon — Serena y profunda</option>
+              <option value="Zephyr">Zephyr — Brillante</option>
+              <option value="Nova">Nova — Neutra</option>
+            </select>
+          </label>
+
+          <label class="field-label">
+            Lo que Chuzy debe recordar de ti
+            <textarea id="profile-notes" rows="3" maxlength="500" placeholder="Ej. Me gusta el desarrollo en Python, prefiero respuestas directas y vivo en México."></textarea>
+          </label>
+
+          <p id="profile-msg" class="form-msg hidden"></p>
+
+          <div class="btn-row">
+            <button id="profile-save-btn" class="primary-btn" type="submit">Guardar cambios</button>
+            <button id="clear-history-btn" class="danger-btn" type="button">Borrar mi historial</button>
+          </div>
+        </form>
+      </div>
+    </section>
   </main>
 
   <script src="/static/face.js"></script>

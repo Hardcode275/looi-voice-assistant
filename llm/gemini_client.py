@@ -16,7 +16,7 @@ def _clean_for_speech(text: str) -> str:
 
 
 class GeminiAssistant:
-    """Gestiona una sesión conversacional con personalidad breve para voz."""
+    """Gestiona una sesión conversacional por usuario con historial persistente."""
 
     FALLBACK_MODELS = (
         "gemini-3.5-flash-lite",
@@ -30,6 +30,9 @@ class GeminiAssistant:
         api_key: str,
         model: str,
         system_instruction: str,
+        display_name: str = "",
+        custom_notes: str = "",
+        initial_messages: Optional[list[dict[str, str]]] = None,
     ) -> None:
         self._client = genai.Client(
             api_key=api_key,
@@ -37,14 +40,42 @@ class GeminiAssistant:
         )
         self._model = model
         self._system_instruction = system_instruction
-        self._chat = self._create_chat(self._model)
+        self._display_name = display_name.strip()
+        self._custom_notes = custom_notes.strip()
+
+        history = self._build_initial_history(initial_messages or [])
+        self._chat = self._create_chat(self._model, history=history)
+
+    @staticmethod
+    def _build_initial_history(messages: list[dict[str, str]]) -> Optional[list[types.Content]]:
+        contents: list[types.Content] = []
+        for msg in messages:
+            role = msg.get("role", "")
+            text = msg.get("content", "").strip()
+            if role in ("user", "model") and text:
+                contents.append(
+                    types.Content(
+                        role=role,
+                        parts=[types.Part.from_text(text=text)],
+                    )
+                )
+        return contents or None
+
+    def update_user_context(self, display_name: str, custom_notes: str) -> None:
+        """Actualiza nombre y preferencias del usuario para los siguientes turnos."""
+        self._display_name = display_name.strip()
+        self._custom_notes = custom_notes.strip()
 
     def _build_config(self, extra_context: Optional[str] = None) -> types.GenerateContentConfig:
-        instruction = self._system_instruction
+        blocks = [self._system_instruction]
+        if self._display_name:
+            blocks.append(f"El usuario actual con quien hablas se llama {self._display_name}.")
+        if self._custom_notes:
+            blocks.append(f"Información y preferencias guardadas del usuario: {self._custom_notes}")
         if extra_context:
-            instruction = f"{instruction}\n\n{extra_context}"
+            blocks.append(extra_context)
         return types.GenerateContentConfig(
-            system_instruction=instruction,
+            system_instruction="\n\n".join(blocks),
             temperature=0.7,
             max_output_tokens=220,
         )
@@ -57,7 +88,7 @@ class GeminiAssistant:
         )
 
     def reset_conversation(self) -> None:
-        """Reinicia el historial de la conversación."""
+        """Reinicia el historial de la conversación en memoria."""
         self._chat = self._create_chat(self._model)
 
     @staticmethod
@@ -82,17 +113,15 @@ class GeminiAssistant:
         )
 
     async def ask(self, prompt: str, time_context: Optional[str] = None) -> str:
-        """Envía el texto transcrito a Gemini con reintentos, respaldo y hora local."""
+        """Envía el texto transcrito a Gemini con reintentos, respaldo y contexto del usuario."""
         candidate_models: list[str] = []
         for m in (self._model, *self.FALLBACK_MODELS):
             if m and m not in candidate_models:
                 candidate_models.append(m)
 
         history = self._chat.get_history()
-        turn_config = (
-            self._build_config(f"Fecha y hora actual del usuario: {time_context}")
-            if time_context
-            else None
+        turn_config = self._build_config(
+            f"Fecha y hora actual del usuario: {time_context}" if time_context else None
         )
         last_exc: Exception | None = None
 
