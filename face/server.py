@@ -11,7 +11,7 @@ from urllib.parse import urlencode, urlparse
 import uuid
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import requests
@@ -296,11 +296,12 @@ def create_app(
         }
 
     @app.get("/api/auth/google/login")
-    async def google_login(request: Request) -> Response:
+    async def google_login(request: Request, popup: int = 0) -> Response:
         if not google_enabled:
             return RedirectResponse(url="/?auth_error=google_not_configured", status_code=302)
 
-        oauth_state = secrets.token_urlsafe(24)
+        prefix = "p." if popup else "r."
+        oauth_state = f"{prefix}{secrets.token_urlsafe(24)}"
         redirect_uri = _build_redirect_uri(request, public_base_url)
         print(f"[Auth Google] redirect_uri = {redirect_uri}", flush=True)
         params = urlencode(
@@ -392,7 +393,20 @@ def create_app(
             await hub.close_session_clients(hash_session_token(old_token))
 
         session_token = store.create_session(user.id)
-        resp = RedirectResponse(url="/", status_code=302)
+        if state.startswith("p."):
+            html = """<!DOCTYPE html>
+<html lang="es"><body style="background:#000;color:#00E5FF;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
+<p>Sesión iniciada. Regresando a Chuzy...</p>
+<script>
+try { if (window.opener) window.opener.postMessage({type:"chuzy_google_auth_ok"}, window.location.origin); } catch(_) {}
+try { var bc = new BroadcastChannel("chuzy_auth"); bc.postMessage("ok"); bc.close(); } catch(_) {}
+try { localStorage.setItem("chuzy_auth_ts", String(Date.now())); } catch(_) {}
+window.close();
+setTimeout(function(){ window.location.replace("/"); }, 350);
+</script></body></html>"""
+            resp: Response = HTMLResponse(content=html)
+        else:
+            resp = RedirectResponse(url="/", status_code=302)
         resp.delete_cookie(key=OAUTH_STATE_COOKIE, path="/")
         _set_session_cookie(resp, session_token, request)
         return resp

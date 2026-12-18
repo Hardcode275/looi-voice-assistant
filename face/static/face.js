@@ -149,6 +149,18 @@
     return audioCtx;
   }
 
+  function unlockAudioContext() {
+    const ctxAudio = ensureAudioContext();
+    try {
+      const buf = ctxAudio.createBuffer(1, 1, 22050);
+      const src = ctxAudio.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctxAudio.destination);
+      src.start(0);
+    } catch (_) {}
+    return ctxAudio;
+  }
+
   function downsampleToInt16(float32Buffer, inputRate, targetRate = TARGET_SAMPLE_RATE) {
     if (inputRate === targetRate) {
       const out = new Int16Array(float32Buffer.length);
@@ -566,6 +578,38 @@
     }
   }
 
+  let googlePopup = null;
+
+  function onExternalGoogleAuthDone() {
+    if (googlePopup && !googlePopup.closed) {
+      try { googlePopup.close(); } catch (_) {}
+    }
+    googlePopup = null;
+    if (!currentUser) {
+      bootstrapAuth();
+    }
+  }
+
+  try {
+    const authBc = new BroadcastChannel("chuzy_auth");
+    authBc.onmessage = (ev) => {
+      if (ev.data === "ok") onExternalGoogleAuthDone();
+    };
+  } catch (_) {}
+
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === "chuzy_auth_ts" && ev.newValue) {
+      onExternalGoogleAuthDone();
+    }
+  });
+
+  window.addEventListener("message", (ev) => {
+    if (ev.origin !== window.location.origin) return;
+    if (ev.data && ev.data.type === "chuzy_google_auth_ok") {
+      onExternalGoogleAuthDone();
+    }
+  });
+
   googleLoginBtn.addEventListener("click", () => {
     authError.classList.add("hidden");
     if (!googleOauthEnabled) {
@@ -574,7 +618,26 @@
       authError.classList.remove("hidden");
       return;
     }
-    window.location.href = "/api/auth/google/login";
+    unlockAudioContext();
+    const w = 500;
+    const h = 640;
+    const left = Math.max(0, Math.round((window.screen.width - w) / 2));
+    const top = Math.max(0, Math.round((window.screen.height - h) / 2));
+    googlePopup = window.open(
+      "/api/auth/google/login?popup=1",
+      "chuzy_google_auth",
+      `width=${w},height=${h},left=${left},top=${top},resizable=yes,scrollbars=yes`
+    );
+    if (!googlePopup || googlePopup.closed) {
+      window.location.href = "/api/auth/google/login";
+      return;
+    }
+    const pollId = setInterval(() => {
+      if (!googlePopup || googlePopup.closed) {
+        clearInterval(pollId);
+        onExternalGoogleAuthDone();
+      }
+    }, 600);
   });
 
   tabLogin.addEventListener("click", () => setAuthMode("login"));
@@ -585,7 +648,7 @@
     authError.classList.add("hidden");
     authSubmit.disabled = true;
     try {
-      ensureAudioContext();
+      unlockAudioContext();
       const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
       const payload = {
         username: authUsername.value.trim(),
@@ -1400,6 +1463,16 @@
 
     requestAnimationFrame(render);
   }
+
+  window.addEventListener("pointerdown", () => {
+    if (!currentUser) return;
+    unlockAudioContext();
+    if (pendingGreetingAudio && remote.audioMode === "browser") {
+      const pending = pendingGreetingAudio;
+      pendingGreetingAudio = null;
+      playBrowserAudio(pending.audioB64, pending.turnId, false, pending.text);
+    }
+  }, { capture: true });
 
   bootstrapAuth();
   requestAnimationFrame(render);
