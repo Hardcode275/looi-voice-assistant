@@ -1,17 +1,23 @@
-"""Servidor FastAPI + WebSocket con sesiones por usuario."""
+"""Servidor FastAPI + WebSocket con sesiones por usuario y Google OAuth."""
 
+import asyncio
+import hmac
 from pathlib import Path
+import secrets
 from typing import Any, Awaitable, Callable, Optional
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+import requests
 
 from storage import ALLOWED_VOICES, UserRecord, UserStore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SESSION_COOKIE = "chuzy_session"
+OAUTH_STATE_COOKIE = "chuzy_oauth_state"
 SESSION_MAX_AGE_SECONDS = 30 * 24 * 3600
 
 
@@ -118,12 +124,33 @@ class FaceHub:
             self.disconnect(websocket, user_id)
 
 
-def _set_session_cookie(response: Response, token: str) -> None:
+def _request_proto_and_host(request: Request) -> tuple[str, str]:
+    proto = (
+        request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+    ).split(",")[0].strip()
+    host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or request.url.netloc
+    ).split(",")[0].strip()
+    return proto, host
+
+
+def _build_redirect_uri(request: Request, public_base_url: str) -> str:
+    if public_base_url:
+        return f"{public_base_url}/api/auth/google/callback"
+    proto, host = _request_proto_and_host(request)
+    return f"{proto}://{host}/api/auth/google/callback"
+
+
+def _set_session_cookie(response: Response, token: str, request: Request) -> None:
+    proto, _ = _request_proto_and_host(request)
     response.set_cookie(
         key=SESSION_COOKIE,
         value=token,
         httponly=True,
         samesite="lax",
+        secure=(proto == "https"),
         max_age=SESSION_MAX_AGE_SECONDS,
         path="/",
     )
@@ -135,10 +162,23 @@ def create_app(
     on_action: Callable[[UserRecord, dict[str, Any], WebSocket], Awaitable[None]],
     on_profile_updated: Callable[[UserRecord], Awaitable[None]],
     on_history_cleared: Callable[[int], Awaitable[None]],
+    google_client_id: str = "",
+    google_client_secret: str = "",
+    public_base_url: str = "",
 ) -> FastAPI:
-    """Crea la aplicación FastAPI con autenticación, perfiles y WebSocket por usuario."""
+    """Crea la aplicación FastAPI con Google OAuth, perfiles y WebSocket por usuario."""
     app = FastAPI(title="Chuzy Voice Assistant")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    google_enabled = bool(google_client_id and google_client_secret)
+
+    @app.middleware("http")
+    async def disable_static_cache(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+            response.headers["Pragma"] = "no-cache"
+        return response
 
     def get_current_user(request: Request) -> Optional[UserRecord]:
         token = request.cookies.get(SESSION_COOKIE, "")
@@ -166,10 +206,110 @@ def create_app(
             "user": user.to_public_dict() if user is not None else None,
             "allowed_voices": list(ALLOWED_VOICES),
             "audio_mode": hub.audio_mode,
+            "google_oauth_enabled": google_enabled,
         }
 
+    @app.get("/api/auth/google/login")
+    async def google_login(request: Request) -> Response:
+        if not google_enabled:
+            return RedirectResponse(url="/?auth_error=google_not_configured", status_code=302)
+
+        oauth_state = secrets.token_urlsafe(24)
+        redirect_uri = _build_redirect_uri(request, public_base_url)
+        params = urlencode(
+            {
+                "client_id": google_client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "openid email profile",
+                "state": oauth_state,
+                "prompt": "select_account",
+            }
+        )
+        resp = RedirectResponse(
+            url=f"https://accounts.google.com/o/oauth2/v2/auth?{params}",
+            status_code=302,
+        )
+        proto, _ = _request_proto_and_host(request)
+        resp.set_cookie(
+            key=OAUTH_STATE_COOKIE,
+            value=oauth_state,
+            httponly=True,
+            samesite="lax",
+            secure=(proto == "https"),
+            max_age=600,
+            path="/",
+        )
+        return resp
+
+    @app.get("/api/auth/google/callback")
+    async def google_callback(
+        request: Request,
+        code: str = "",
+        state: str = "",
+        error: str = "",
+    ) -> Response:
+        if error:
+            return RedirectResponse(url="/?auth_error=google_cancelled", status_code=302)
+
+        cookie_state = request.cookies.get(OAUTH_STATE_COOKIE, "")
+        if not state or not cookie_state or not hmac.compare_digest(state, cookie_state):
+            return RedirectResponse(url="/?auth_error=google_state_invalid", status_code=302)
+
+        if not code or not google_enabled:
+            return RedirectResponse(url="/?auth_error=google_failed", status_code=302)
+
+        redirect_uri = _build_redirect_uri(request, public_base_url)
+
+        def _exchange_and_fetch() -> dict[str, Any]:
+            token_resp = requests.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "code": code,
+                    "client_id": google_client_id,
+                    "client_secret": google_client_secret,
+                    "redirect_uri": redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+                timeout=15,
+            )
+            token_resp.raise_for_status()
+            access_token = token_resp.json().get("access_token", "")
+            if not access_token:
+                raise RuntimeError("No se recibió access_token de Google.")
+
+            info_resp = requests.get(
+                "https://openidconnect.googleapis.com/v1/userinfo",
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=15,
+            )
+            info_resp.raise_for_status()
+            return info_resp.json()
+
+        try:
+            userinfo = await asyncio.to_thread(_exchange_and_fetch)
+            user = store.upsert_google_user(
+                google_sub=str(userinfo.get("sub", "")),
+                email=str(userinfo.get("email", "")),
+                display_name=str(userinfo.get("name", "")),
+                avatar_url=str(userinfo.get("picture", "")),
+            )
+        except Exception as exc:
+            print(f"[Auth Google Error]: {exc}")
+            return RedirectResponse(url="/?auth_error=google_failed", status_code=302)
+
+        session_token = store.create_session(user.id)
+        resp = RedirectResponse(url="/", status_code=302)
+        resp.delete_cookie(key=OAUTH_STATE_COOKIE, path="/")
+        _set_session_cookie(resp, session_token, request)
+        return resp
+
     @app.post("/api/auth/register")
-    async def auth_register(body: RegisterRequest, response: Response) -> dict[str, Any]:
+    async def auth_register(
+        body: RegisterRequest,
+        request: Request,
+        response: Response,
+    ) -> dict[str, Any]:
         try:
             user = store.register_user(
                 username=body.username,
@@ -180,11 +320,15 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         token = store.create_session(user.id)
-        _set_session_cookie(response, token)
+        _set_session_cookie(response, token, request)
         return {"user": user.to_public_dict(), "allowed_voices": list(ALLOWED_VOICES)}
 
     @app.post("/api/auth/login")
-    async def auth_login(body: LoginRequest, response: Response) -> dict[str, Any]:
+    async def auth_login(
+        body: LoginRequest,
+        request: Request,
+        response: Response,
+    ) -> dict[str, Any]:
         user = store.authenticate(body.username, body.password)
         if user is None:
             raise HTTPException(
@@ -192,7 +336,7 @@ def create_app(
                 detail="Usuario o contraseña incorrectos.",
             )
         token = store.create_session(user.id)
-        _set_session_cookie(response, token)
+        _set_session_cookie(response, token, request)
         return {"user": user.to_public_dict(), "allowed_voices": list(ALLOWED_VOICES)}
 
     @app.post("/api/auth/logout")
@@ -236,6 +380,7 @@ def create_app(
         token = websocket.cookies.get(SESSION_COOKIE, "")
         user = store.get_user_by_session(token)
         if user is None:
+            await websocket.accept()
             await websocket.close(code=4401)
             return
 

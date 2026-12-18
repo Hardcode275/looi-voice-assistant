@@ -1,4 +1,4 @@
-"""Base de datos SQLite para usuarios, sesiones e historial personalizado."""
+"""Base de datos SQLite para usuarios (locales y Google), sesiones e historial."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -24,6 +24,9 @@ class UserRecord:
     display_name: str
     tts_voice: str
     custom_notes: str
+    email: str = ""
+    avatar_url: str = ""
+    auth_provider: str = "local"
 
     def to_public_dict(self) -> dict[str, object]:
         return {
@@ -32,6 +35,9 @@ class UserRecord:
             "display_name": self.display_name,
             "tts_voice": self.tts_voice,
             "custom_notes": self.custom_notes,
+            "email": self.email,
+            "avatar_url": self.avatar_url,
+            "auth_provider": self.auth_provider,
         }
 
 
@@ -81,6 +87,10 @@ class UserStore:
                     password_hash TEXT NOT NULL,
                     tts_voice TEXT NOT NULL DEFAULT 'Orus',
                     custom_notes TEXT NOT NULL DEFAULT '',
+                    email TEXT NOT NULL DEFAULT '',
+                    google_sub TEXT,
+                    avatar_url TEXT NOT NULL DEFAULT '',
+                    auth_provider TEXT NOT NULL DEFAULT 'local',
                     created_at TEXT NOT NULL
                 );
 
@@ -102,6 +112,25 @@ class UserStore:
                 CREATE INDEX IF NOT EXISTS idx_messages_user_id ON messages(user_id, id);
                 """
             )
+
+            # Migración segura si la tabla users ya existía sin columnas de Google
+            existing_cols = {
+                str(r["name"])
+                for r in self._conn.execute("PRAGMA table_info(users)").fetchall()
+            }
+            migrations = (
+                ("email", "TEXT NOT NULL DEFAULT ''"),
+                ("google_sub", "TEXT"),
+                ("avatar_url", "TEXT NOT NULL DEFAULT ''"),
+                ("auth_provider", "TEXT NOT NULL DEFAULT 'local'"),
+            )
+            for col_name, col_def in migrations:
+                if col_name not in existing_cols:
+                    self._conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def};")
+
+            self._conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL;"
+            )
             self._conn.commit()
 
     @staticmethod
@@ -112,7 +141,23 @@ class UserStore:
             display_name=str(row["display_name"]),
             tts_voice=str(row["tts_voice"]),
             custom_notes=str(row["custom_notes"]),
+            email=str(row["email"] or ""),
+            avatar_url=str(row["avatar_url"] or ""),
+            auth_provider=str(row["auth_provider"] or "local"),
         )
+
+    def _select_user_by_id(self, user_id: int) -> sqlite3.Row:
+        row = self._conn.execute(
+            """
+            SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider
+            FROM users
+            WHERE id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Usuario no encontrado.")
+        return row
 
     def register_user(
         self,
@@ -128,8 +173,7 @@ class UserStore:
         if len(password) < 4:
             raise ValueError("La contraseña debe tener al menos 4 caracteres.")
 
-        clean_name = display_name.strip() or username.strip()
-        clean_name = clean_name[:48]
+        clean_name = (display_name.strip() or username.strip())[:48]
         pw_hash = _hash_password(password)
         now_iso = _utc_now().isoformat()
 
@@ -142,18 +186,88 @@ class UserStore:
 
             cur = self._conn.execute(
                 """
-                INSERT INTO users (username, display_name, password_hash, tts_voice, custom_notes, created_at)
-                VALUES (?, ?, ?, ?, '', ?)
+                INSERT INTO users (username, display_name, password_hash, tts_voice, custom_notes, auth_provider, created_at)
+                VALUES (?, ?, ?, ?, '', 'local', ?)
                 """,
                 (clean_user, clean_name, pw_hash, self.default_voice, now_iso),
             )
             self._conn.commit()
-            user_id = int(cur.lastrowid)
+            return self._row_to_user(self._select_user_by_id(int(cur.lastrowid)))
+
+    def upsert_google_user(
+        self,
+        google_sub: str,
+        email: str,
+        display_name: str,
+        avatar_url: str = "",
+    ) -> UserRecord:
+        clean_sub = google_sub.strip()
+        if not clean_sub:
+            raise ValueError("Google no devolvió un identificador de cuenta válido.")
+
+        clean_email = email.strip().lower()
+        fallback_name = clean_email.split("@")[0] if "@" in clean_email else "Usuario"
+        clean_name = (display_name.strip() or fallback_name)[:48]
+        clean_avatar = avatar_url.strip()
+
+        with self._lock:
             row = self._conn.execute(
-                "SELECT id, username, display_name, tts_voice, custom_notes FROM users WHERE id = ?",
-                (user_id,),
+                """
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider
+                FROM users
+                WHERE google_sub = ?
+                """,
+                (clean_sub,),
             ).fetchone()
-            return self._row_to_user(row)
+
+            if row is not None:
+                self._conn.execute(
+                    """
+                    UPDATE users
+                    SET email = ?, avatar_url = ?
+                    WHERE id = ?
+                    """,
+                    (clean_email, clean_avatar, int(row["id"])),
+                )
+                self._conn.commit()
+                return self._row_to_user(self._select_user_by_id(int(row["id"])))
+
+            base_slug = re.sub(r"[^a-zA-Z0-9_.-]", "", fallback_name.lower())[:24]
+            if len(base_slug) < 3:
+                base_slug = f"google_{clean_sub[:8]}"
+
+            candidate = base_slug
+            while (
+                self._conn.execute(
+                    "SELECT id FROM users WHERE username = ?", (candidate,)
+                ).fetchone()
+                is not None
+            ):
+                candidate = f"{base_slug[:20]}_{secrets.token_hex(2)}"
+
+            pw_hash = _hash_password(secrets.token_urlsafe(32))
+            now_iso = _utc_now().isoformat()
+            cur = self._conn.execute(
+                """
+                INSERT INTO users (
+                    username, display_name, password_hash, tts_voice, custom_notes,
+                    email, google_sub, avatar_url, auth_provider, created_at
+                )
+                VALUES (?, ?, ?, ?, '', ?, ?, ?, 'google', ?)
+                """,
+                (
+                    candidate,
+                    clean_name,
+                    pw_hash,
+                    self.default_voice,
+                    clean_email,
+                    clean_sub,
+                    clean_avatar,
+                    now_iso,
+                ),
+            )
+            self._conn.commit()
+            return self._row_to_user(self._select_user_by_id(int(cur.lastrowid)))
 
     def authenticate(self, username: str, password: str) -> Optional[UserRecord]:
         clean_user = username.strip().lower()
@@ -162,7 +276,12 @@ class UserStore:
 
         with self._lock:
             row = self._conn.execute(
-                "SELECT id, username, display_name, password_hash, tts_voice, custom_notes FROM users WHERE username = ?",
+                """
+                SELECT id, username, display_name, password_hash, tts_voice, custom_notes,
+                       email, avatar_url, auth_provider
+                FROM users
+                WHERE username = ?
+                """,
                 (clean_user,),
             ).fetchone()
             if row is None or not _verify_password(password, str(row["password_hash"])):
@@ -187,7 +306,8 @@ class UserStore:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT u.id, u.username, u.display_name, u.tts_voice, u.custom_notes, s.expires_at
+                SELECT u.id, u.username, u.display_name, u.tts_voice, u.custom_notes,
+                       u.email, u.avatar_url, u.auth_provider, s.expires_at
                 FROM sessions s
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token = ?
@@ -238,13 +358,7 @@ class UserStore:
                 (clean_name, clean_voice, clean_notes, user_id),
             )
             self._conn.commit()
-            row = self._conn.execute(
-                "SELECT id, username, display_name, tts_voice, custom_notes FROM users WHERE id = ?",
-                (user_id,),
-            ).fetchone()
-            if row is None:
-                raise ValueError("Usuario no encontrado.")
-            return self._row_to_user(row)
+            return self._row_to_user(self._select_user_by_id(user_id))
 
     def get_recent_messages(self, user_id: int, limit: int = 30) -> list[dict[str, str]]:
         with self._lock:

@@ -13,6 +13,7 @@
   const logoutBtn = document.getElementById("logout-btn");
 
   const authOverlay = document.getElementById("auth-overlay");
+  const googleLoginBtn = document.getElementById("google-login-btn");
   const tabLogin = document.getElementById("tab-login");
   const tabRegister = document.getElementById("tab-register");
   const authForm = document.getElementById("auth-form");
@@ -35,6 +36,7 @@
 
   let authMode = "login"; // login | register
   let currentUser = null;
+  let googleOauthEnabled = false;
 
   const CYAN = "#00E5FF";
   const BG = "#000000";
@@ -492,10 +494,30 @@
     return data;
   }
 
+  function showAuthErrorFromUrl() {
+    const params = new URLSearchParams(window.location.search);
+    const errCode = params.get("auth_error");
+    if (!errCode) return;
+    const messages = {
+      google_not_configured:
+        "Falta configurar GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET en el servidor (.env o Render).",
+      google_cancelled: "Inicio de sesión con Google cancelado.",
+      google_state_invalid: "La sesión de Google expiró. Intenta de nuevo.",
+      google_failed: "No se pudo completar el inicio de sesión con Google. Revisa tu Client ID/Secret y URI de redirección.",
+    };
+    authError.textContent = messages[errCode] || "Error al iniciar sesión con Google.";
+    authError.classList.remove("hidden");
+    params.delete("auth_error");
+    const clean = params.toString();
+    window.history.replaceState({}, "", clean ? `${window.location.pathname}?${clean}` : window.location.pathname);
+  }
+
   async function bootstrapAuth() {
+    showAuthErrorFromUrl();
     try {
       const data = await apiJson("/api/auth/me");
       if (data.audio_mode) remote.audioMode = data.audio_mode;
+      googleOauthEnabled = Boolean(data.google_oauth_enabled);
       if (data.authenticated && data.user) {
         applyAuthenticatedUser(data.user);
       } else {
@@ -505,6 +527,17 @@
       showAuthOverlay();
     }
   }
+
+  googleLoginBtn.addEventListener("click", () => {
+    authError.classList.add("hidden");
+    if (!googleOauthEnabled) {
+      authError.textContent =
+        "Para activar Google Sign-In agrega GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET en tu .env o en Render.";
+      authError.classList.remove("hidden");
+      return;
+    }
+    window.location.href = "/api/auth/google/login";
+  });
 
   tabLogin.addEventListener("click", () => setAuthMode("login"));
   tabRegister.addEventListener("click", () => setAuthMode("register"));
@@ -638,12 +671,19 @@
       }
     };
 
-    ws.onclose = (event) => {
+    ws.onclose = async (event) => {
       if (event.code === 4401) {
         showAuthOverlay();
         return;
       }
       if (!currentUser) return;
+      try {
+        const authCheck = await apiJson("/api/auth/me");
+        if (!authCheck.authenticated) {
+          showAuthOverlay();
+          return;
+        }
+      } catch (_) {}
       statusLabel.textContent = "Reconectando con el asistente...";
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(connectWebSocket, 1500);

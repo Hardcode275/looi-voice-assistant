@@ -436,6 +436,9 @@ async def async_main(open_browser: bool) -> None:
         on_action=orchestrator.handle_action,
         on_profile_updated=orchestrator.on_profile_updated,
         on_history_cleared=orchestrator.on_history_cleared,
+        google_client_id=settings.google_client_id,
+        google_client_secret=settings.google_client_secret,
+        public_base_url=settings.public_base_url,
     )
 
     local_url = f"http://127.0.0.1:{settings.port}"

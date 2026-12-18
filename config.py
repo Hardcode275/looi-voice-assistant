@@ -39,6 +39,9 @@ class Settings:
     port: int = 8000
     audio_mode: str = "auto"
     db_path: str = "data/chuzy.db"
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    public_base_url: str = ""
     system_instruction: str = DEFAULT_SYSTEM_INSTRUCTION
 
     @classmethod
@@ -63,4 +66,7 @@ class Settings:
             port=int(os.getenv("PORT", "8000")),
             audio_mode=os.getenv("AUDIO_MODE", "auto").strip().lower(),
             db_path=os.getenv("CHUZY_DB_PATH", "data/chuzy.db").strip(),
+            google_client_id=os.getenv("GOOGLE_CLIENT_ID", "").strip(),
+            google_client_secret=os.getenv("GOOGLE_CLIENT_SECRET", "").strip(),
+            public_base_url=os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/"),
         )
