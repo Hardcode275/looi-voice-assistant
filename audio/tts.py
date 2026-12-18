@@ -1,14 +1,12 @@
-"""Síntesis de voz fija con Gemini TTS (voz Nova) y lip-sync RMS."""
+"""Síntesis de voz consistente con Gemini TTS (voz fija por usuario) y lip-sync RMS."""
 
 import asyncio
-import base64
 import io
 import re
 import threading
 from typing import Callable, Optional
 import wave
 
-import edge_tts
 from google import genai
 from google.genai import types
 import numpy as np
@@ -25,20 +23,28 @@ except (ImportError, OSError):
 
 
 class TextToSpeechPlayer:
-    """Convierte texto a voz usando exclusivamente Gemini TTS (Nova)."""
+    """Convierte texto a voz manteniendo una voz consistente y determinista en Gemini TTS."""
+
+    FALLBACK_GEMINI_TTS_MODELS = (
+        "gemini-3.1-flash-tts-preview",
+        "gemini-2.5-flash-preview-tts",
+        "gemini-3.8-flash-lite-tts",
+        "gemini-3.8-flash-tts",
+    )
 
     def __init__(
         self,
         voice: str = "es-MX-JorgeNeural",
         provider: str = "gemini",
         gemini_api_key: str = "",
-        gemini_tts_model: str = "gemini-3.8-flash-tts",
+        gemini_tts_model: str = "gemini-3.1-flash-tts-preview",
         gemini_tts_voice: str = "Orus",
         gemini_tts_style: str = "",
     ) -> None:
         self.voice = voice
         self.provider = provider
         self.gemini_tts_model = gemini_tts_model
+        self._active_tts_model = gemini_tts_model
         self.gemini_tts_voice = gemini_tts_voice
         self.gemini_tts_style = gemini_tts_style
         self._genai_client = (
@@ -54,58 +60,15 @@ class TextToSpeechPlayer:
             else None
         )
 
-    FALLBACK_GEMINI_TTS_MODELS = (
-        "gemini-3.8-flash-lite-tts",
-        "gemini-3.1-flash-tts-preview",
-        "gemini-2.5-flash-preview-tts",
-    )
-
     def _synthesize_gemini_sync(self, text: str, model: Optional[str] = None) -> tuple[bytes, str]:
         if self._genai_client is None:
             raise RuntimeError("No hay cliente de Gemini configurado para TTS.")
 
-        target_model = (model or self.gemini_tts_model).strip()
+        target_model = (model or self._active_tts_model or self.gemini_tts_model).strip()
         voice_name = (self.gemini_tts_voice or "Orus").strip() or "Orus"
 
-        # En gemini-3.8-flash-tts usamos Interactions API para aplicar speech_metadata.style
-        if self.gemini_tts_style and target_model.startswith("gemini-3.8"):
-            try:
-                interaction = self._genai_client.interactions.create(
-                    model=target_model,
-                    input=[
-                        {
-                            "type": "user_input",
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": text,
-                                    "annotations": [
-                                        {
-                                            "type": "speech_metadata",
-                                            "style": self.gemini_tts_style,
-                                        }
-                                    ],
-                                }
-                            ],
-                        }
-                    ],
-                    response_format={"type": "audio"},
-                    generation_config={"speech_config": [{"voice": voice_name}]},
-                )
-                output_audio = getattr(interaction, "output_audio", None)
-                if output_audio and output_audio.data:
-                    raw_data = output_audio.data
-                    audio_bytes = (
-                        base64.b64decode(raw_data)
-                        if isinstance(raw_data, str)
-                        else bytes(raw_data)
-                    )
-                    return audio_bytes, (getattr(output_audio, "mime_type", None) or "audio/wav")
-            except Exception as exc:
-                msg = str(exc)
-                if any(t in msg for t in ("RESOURCE_EXHAUSTED", "429", "503", "UNAVAILABLE", "504", "DEADLINE_EXCEEDED")):
-                    raise
-
+        # Usamos generate_content con temperature=0.0 y seed=42 de forma uniforme
+        # para evitar variaciones aleatorias de tono o cambios de timbre entre turnos.
         config = types.GenerateContentConfig(
             response_modalities=["AUDIO"],
             temperature=0.0,
@@ -154,7 +117,6 @@ class TextToSpeechPlayer:
             samples, sample_rate = sf.read(bio, dtype="float32", always_2d=True)
             return samples, int(sample_rate)
 
-        # PCM lineal sin cabecera (p. ej. audio/L16;codec=pcm;rate=24000)
         rate_match = re.search(r"rate=(\d+)", mime_lower)
         sample_rate = int(rate_match.group(1)) if rate_match else 24000
         pcm = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
@@ -172,7 +134,7 @@ class TextToSpeechPlayer:
 
         samples, sample_rate = self._decode_audio(raw_bytes, mime_type)
 
-        frame_size = max(256, int(sample_rate * 0.04))  # 40 ms para lip-sync fluido
+        frame_size = max(256, int(sample_rate * 0.04))
         total_frames = len(samples)
 
         try:
@@ -195,29 +157,21 @@ class TextToSpeechPlayer:
             if on_level is not None:
                 on_level(0.0)
 
-    async def _synthesize_edge_mp3(self, text: str) -> bytes:
-        communicate = edge_tts.Communicate(text=text, voice=self.voice)
-        audio_buffer = bytearray()
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_buffer.extend(chunk["data"])
-        return bytes(audio_buffer)
-
     async def synthesize(self, text: str) -> tuple[bytes, str]:
-        """Sintetiza el texto con Gemini TTS (con respaldo automático si se agota la cuota)."""
+        """Sintetiza el texto manteniendo el mismo modelo y voz de Gemini TTS."""
         if not text.strip():
             return b"", "audio/wav"
 
         voice_name = (self.gemini_tts_voice or "Orus").strip() or "Orus"
         candidate_models: list[str] = []
-        for m in (self.gemini_tts_model, *self.FALLBACK_GEMINI_TTS_MODELS):
+        for m in (self._active_tts_model, self.gemini_tts_model, *self.FALLBACK_GEMINI_TTS_MODELS):
             if m and m not in candidate_models:
                 candidate_models.append(m)
 
         last_exc: Optional[Exception] = None
         audio_bytes = b""
         mime_type = "audio/wav"
-        used_model = self.gemini_tts_model
+        used_model = self._active_tts_model
 
         for model_name in candidate_models:
             try:
@@ -226,6 +180,7 @@ class TextToSpeechPlayer:
                     timeout=13.0,
                 )
                 used_model = model_name
+                self._active_tts_model = model_name
                 break
             except Exception as exc:
                 last_exc = exc
@@ -251,30 +206,21 @@ class TextToSpeechPlayer:
                     raise
 
         if not audio_bytes:
-            # Respaldo de emergencia con Edge TTS si todos los modelos Gemini TTS están saturados o sin cuota
-            try:
-                mp3_bytes = await asyncio.wait_for(self._synthesize_edge_mp3(text), timeout=12.0)
-                if mp3_bytes:
-                    print(f"[TTS] Respaldo Edge TTS ({self.voice})", flush=True)
-                    return mp3_bytes, "audio/mpeg"
-            except Exception:
-                pass
-
             msg = str(last_exc or "")
             if "RESOURCE_EXHAUSTED" in msg or "429" in msg:
                 raise RuntimeError(
-                    f"Se alcanzó la cuota de Gemini TTS (voz {voice_name}). "
-                    "Espera a que se renueve o revisa tu plan en Google AI Studio."
+                    f"Se alcanzó temporalmente la cuota de voz ({voice_name}). "
+                    "Espera unos segundos y vuelve a hablar."
                 ) from last_exc
             if "503" in msg or "UNAVAILABLE" in msg or "504" in msg or "DEADLINE_EXCEEDED" in msg:
                 raise RuntimeError(
-                    "Los servidores de voz de Gemini están saturados o tardaron demasiado (503/504). Intenta de nuevo."
+                    "Los servidores de voz de Gemini están saturados temporalmente. Intenta de nuevo."
                 ) from last_exc
             if last_exc is not None:
                 raise last_exc
             raise RuntimeError("Gemini TTS no devolvió datos de audio.")
 
-        print(f"[TTS] Gemini ({used_model} / {voice_name})")
+        print(f"[TTS] Gemini ({used_model} / {voice_name})", flush=True)
 
         mime_lower = mime_type.lower()
         if audio_bytes and "wav" not in mime_lower and "mpeg" not in mime_lower and "mp3" not in mime_lower:
@@ -291,7 +237,7 @@ class TextToSpeechPlayer:
         stop_event: threading.Event,
         on_level: Optional[Callable[[float], None]] = None,
     ) -> None:
-        """Sintetiza el texto con Gemini TTS (o Edge TTS) y lo reproduce localmente."""
+        """Sintetiza el texto con Gemini TTS y lo reproduce localmente."""
         if not text.strip() or stop_event.is_set():
             return
 

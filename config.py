@@ -27,7 +27,7 @@ class Settings:
     gemini_model: str = "gemini-3.1-flash-lite"
     stt_language: str = "es-MX"
     tts_provider: str = "gemini"
-    gemini_tts_model: str = "gemini-3.8-flash-tts"
+    gemini_tts_model: str = "gemini-3.1-flash-tts-preview"
     gemini_tts_voice: str = "Orus"
     gemini_tts_style: str = DEFAULT_GEMINI_TTS_STYLE
     tts_voice: str = "es-MX-JorgeNeural"
@@ -59,7 +59,7 @@ class Settings:
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip(),
             stt_language=os.getenv("STT_LANGUAGE", "es-MX").strip(),
             tts_provider="gemini",
-            gemini_tts_model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts").strip(),
+            gemini_tts_model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.1-flash-tts-preview").strip(),
             gemini_tts_voice=os.getenv("GEMINI_TTS_VOICE", "Orus").strip(),
             gemini_tts_style=os.getenv("GEMINI_TTS_STYLE", DEFAULT_GEMINI_TTS_STYLE).strip(),
             tts_voice=os.getenv("TTS_VOICE", "es-MX-JorgeNeural").strip(),
