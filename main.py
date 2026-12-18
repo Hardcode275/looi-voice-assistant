@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import uvicorn
 
 from audio import SpeechRecognizer, TextToSpeechPlayer, is_local_audio_available
+from audio.stt import matches_wake_word
 from config import Settings
 from face import FaceHub, create_app
 from llm import GeminiAssistant
@@ -319,6 +320,22 @@ class AssistantOrchestrator:
                 else:
                     await self._stop_local_wake_loop(session)
 
+        elif action == "wake_audio":
+            if (
+                self.hub.get_state_name(client_id) != "idle"
+                or (session.active_task is not None and not session.active_task.done())
+            ):
+                return
+            pcm_b64 = str(payload.get("pcm_b64", ""))
+            if not pcm_b64:
+                return
+            try:
+                pcm_bytes = base64.b64decode(pcm_b64)
+                sample_rate = int(payload.get("sample_rate", self.settings.sample_rate))
+            except Exception:
+                return
+            asyncio.create_task(self._check_browser_wake_audio(session, pcm_bytes, sample_rate))
+
         elif action == "browser_audio":
             # El usuario habló: cancelamos saludo o turno previo colgado para nunca quedar atrapados
             session.stop_event.set()
@@ -478,6 +495,24 @@ class AssistantOrchestrator:
             )
         finally:
             self._start_local_wake_loop(session)
+
+    async def _check_browser_wake_audio(
+        self,
+        session: ClientVoiceSession,
+        pcm_bytes: bytes,
+        sample_rate: int,
+    ) -> None:
+        cid = session.client_id
+        try:
+            text = await asyncio.wait_for(
+                self.stt.transcribe_pcm(pcm_bytes, sample_rate),
+                timeout=6.0,
+            )
+            if text and matches_wake_word(text):
+                print(f"[Wake Audio {session.user.username}] Detectado: {text}", flush=True)
+                await self.hub.send_event(cid, {"type": "wake_detected", "transcript": text})
+        except Exception:
+            pass
 
     async def _run_browser_voice_turn(
         self,

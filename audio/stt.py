@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import deque
+from difflib import SequenceMatcher
 import re
 import threading
 from typing import Callable, Optional
@@ -22,7 +23,8 @@ def is_local_audio_available() -> bool:
 
 
 _WAKE_WORD_RE = re.compile(
-    r"\b(?:hola\s+)?(?:chuzy|chuzi|chusi|chusy|chuchi|chuy|tusi|tuzi)\b",
+    r"\b(?:hola\s+|oye\s+)?"
+    r"(?:chuzy|chuzi|chusi|chusy|chussy|chuzzy|chuci|chuchi|chucky|chuki|chuy|chui|chus|tusi|tuzi|suzy|susy|susi|yusi|jusi)\b",
     re.IGNORECASE,
 )
 
@@ -32,8 +34,18 @@ def matches_wake_word(text: str) -> bool:
     if not text:
         return False
     normalized = unicodedata.normalize("NFKD", text)
-    ascii_text = "".join(ch for ch in normalized if not unicodedata.combining(ch))
-    return bool(_WAKE_WORD_RE.search(ascii_text))
+    ascii_text = "".join(ch for ch in normalized if not unicodedata.combining(ch)).lower()
+    if _WAKE_WORD_RE.search(ascii_text):
+        return True
+
+    words = re.findall(r"[a-z]+", ascii_text)
+    for w in words:
+        if len(w) >= 4 and (
+            SequenceMatcher(None, w, "chuzy").ratio() >= 0.72
+            or SequenceMatcher(None, w, "chusi").ratio() >= 0.75
+        ):
+            return True
+    return False
 
 
 class SpeechRecognizer:

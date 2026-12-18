@@ -47,12 +47,27 @@
 
   // Wake word manos libres ("Hola Chuzy" / "Chuzy")
   const BrowserSpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-  const WAKE_WORD_RE = /\b(?:hola\s+)?(?:chuzy|chuzi|chusi|chusy|chuchi|chuy|tusi|tuzi)\b/i;
+  const WAKE_WORD_RE = /\b(?:hola\s+|oye\s+)?(?:chuzy|chuzi|chusi|chusy|chussy|chuzzy|chuci|chuchi|chucky|chuki|chuy|chui|chus|tusi|tuzi|suzy|susy|susi|yusi|jusi)\b/i;
   let wakeEnabled = localStorage.getItem("chuzy_wake_enabled") !== "false";
   let wakeRec = null;
   let wakeRestartTimer = null;
   let wakeNeedsPermission = false;
+  let wakeActive = false;
+  let wakeUseVadFallback = !BrowserSpeechRec;
   let wakeCooldownUntil = 0;
+
+  // Respaldo VAD -> /ws wake_audio para navegadores sin Web Speech API
+  let wakeVadActive = false;
+  let wakeVadScript = null;
+  let wakeVadSource = null;
+  let wakeVadGain = null;
+  let wakeVadChunks = [];
+  let wakeVadPreRoll = [];
+  let wakeVadSpeaking = false;
+  let wakeVadLastSpeechAt = 0;
+  let wakeVadStartedAt = 0;
+  let wakeVadNoiseFloor = 0.008;
+  let wakeVadPeak = 0;
 
   const CYAN = "#00E5FF";
   const BG = "#000000";
@@ -318,22 +333,21 @@
 
   function updateWakeUi() {
     if (!wakeToggleBtn) return;
-    if (remote.audioMode === "browser" && !BrowserSpeechRec) {
-      wakeToggleBtn.textContent = "🎙 Solo botón";
-      wakeToggleBtn.classList.remove("active");
-      wakeToggleBtn.classList.add("off");
-      wakeToggleBtn.title = "Tu navegador no soporta detección continua de voz; usa Espacio o toca para hablar.";
-      return;
-    }
     if (wakeNeedsPermission && wakeEnabled) {
-      wakeToggleBtn.textContent = "🎙 Activar \"Hola Chuzy\"";
+      wakeToggleBtn.textContent = "🎙 Toca para activar \"Hola Chuzy\"";
       wakeToggleBtn.classList.remove("active");
       wakeToggleBtn.classList.remove("off");
       return;
     }
-    wakeToggleBtn.textContent = wakeEnabled ? "🎙 \"Hola Chuzy\" ON" : "🎙 \"Hola Chuzy\" OFF";
-    wakeToggleBtn.classList.toggle("active", wakeEnabled);
-    wakeToggleBtn.classList.toggle("off", !wakeEnabled);
+    if (!wakeEnabled) {
+      wakeToggleBtn.textContent = "🎙 \"Hola Chuzy\" OFF";
+      wakeToggleBtn.classList.remove("active");
+      wakeToggleBtn.classList.add("off");
+      return;
+    }
+    wakeToggleBtn.textContent = wakeActive ? "🎙 \"Hola Chuzy\" activo" : "🎙 \"Hola Chuzy\" ON";
+    wakeToggleBtn.classList.add("active");
+    wakeToggleBtn.classList.remove("off");
   }
 
   function shouldRunBrowserWakeWord() {
@@ -342,22 +356,43 @@
       wakeEnabled &&
       !wakeNeedsPermission &&
       remote.audioMode === "browser" &&
-      Boolean(BrowserSpeechRec) &&
       remote.state === "idle" &&
       !isRecording &&
       !isPlayingAudio &&
-      !pendingGreetingAudio &&
       authOverlay.classList.contains("hidden") &&
       profileOverlay.classList.contains("hidden")
     );
   }
 
+  function stopWakeVadListener() {
+    wakeVadActive = false;
+    wakeVadSpeaking = false;
+    wakeVadChunks = [];
+    wakeVadPreRoll = [];
+    if (wakeVadScript) {
+      wakeVadScript.onaudioprocess = null;
+      try { wakeVadScript.disconnect(); } catch (_) {}
+      wakeVadScript = null;
+    }
+    if (wakeVadGain) {
+      try { wakeVadGain.disconnect(); } catch (_) {}
+      wakeVadGain = null;
+    }
+    if (wakeVadSource) {
+      try { wakeVadSource.disconnect(); } catch (_) {}
+      wakeVadSource = null;
+    }
+  }
+
   function stopWakeWordListener() {
     clearTimeout(wakeRestartTimer);
     wakeRestartTimer = null;
+    wakeActive = false;
+    stopWakeVadListener();
     if (wakeRec) {
       const rec = wakeRec;
       wakeRec = null;
+      rec.onstart = null;
       rec.onresult = null;
       rec.onerror = null;
       rec.onend = null;
@@ -380,13 +415,140 @@
   function normalizeForWake(str) {
     return String(str || "")
       .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "");
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+  }
+
+  function editDistance(a, b) {
+    const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+    for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+    for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+    for (let i = 1; i <= a.length; i++) {
+      for (let j = 1; j <= b.length; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      }
+    }
+    return dp[a.length][b.length];
+  }
+
+  function matchesWakeWord(rawText) {
+    const text = normalizeForWake(rawText);
+    if (WAKE_WORD_RE.test(text)) return true;
+    const words = text.match(/[a-z]+/g) || [];
+    for (const w of words) {
+      if (w.length >= 4 && (editDistance(w, "chuzy") <= 1 || editDistance(w, "chusi") <= 1)) {
+        return true;
+      }
+      if (w.length >= 5 && w.startsWith("ch") && editDistance(w, "chuzy") <= 2) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function triggerWakeActivation() {
+    wakeCooldownUntil = performance.now() + 2000;
+    pendingGreetingAudio = null;
+    stopWakeWordListener();
+    unlockAudioContext();
+    playWakeChime();
+    setTimeout(() => {
+      if (currentUser && !isRecording && !isPlayingAudio && remote.state === "idle") {
+        startBrowserRecording();
+      }
+    }, 160);
+  }
+
+  async function startWakeVadFallback() {
+    if (wakeVadActive || !shouldRunBrowserWakeWord()) return;
+    try {
+      const ctxAudio = ensureAudioContext();
+      if (!micStream || micStream.getTracks().every((t) => t.readyState !== "live")) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false },
+        });
+      }
+      if (!shouldRunBrowserWakeWord()) return;
+
+      wakeVadActive = true;
+      wakeActive = true;
+      wakeVadChunks = [];
+      wakeVadPreRoll = [];
+      wakeVadSpeaking = false;
+      wakeVadNoiseFloor = 0.01;
+      wakeVadPeak = 0;
+      updateWakeUi();
+
+      wakeVadSource = ctxAudio.createMediaStreamSource(micStream);
+      wakeVadScript = ctxAudio.createScriptProcessor(2048, 1, 1);
+      const maxPreRoll = Math.max(2, Math.ceil((0.35 * ctxAudio.sampleRate) / 2048));
+
+      wakeVadScript.onaudioprocess = (event) => {
+        if (!wakeVadActive || !shouldRunBrowserWakeWord()) return;
+        const input = event.inputBuffer.getChannelData(0);
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+        const rms = Math.sqrt(sumSq / input.length);
+        const int16Chunk = downsampleToInt16(input, ctxAudio.sampleRate, TARGET_SAMPLE_RATE);
+        const now = performance.now();
+
+        if (!wakeVadSpeaking) {
+          wakeVadPreRoll.push(int16Chunk);
+          if (wakeVadPreRoll.length > maxPreRoll) wakeVadPreRoll.shift();
+          wakeVadNoiseFloor = wakeVadNoiseFloor * 0.94 + Math.min(rms, wakeVadNoiseFloor * 1.5) * 0.06;
+          const onset = Math.max(0.015, Math.min(0.06, wakeVadNoiseFloor * 2.3));
+          if (rms >= onset && now >= wakeCooldownUntil) {
+            wakeVadSpeaking = true;
+            wakeVadPeak = rms;
+            wakeVadStartedAt = now;
+            wakeVadLastSpeechAt = now;
+            wakeVadChunks = [...wakeVadPreRoll];
+            wakeVadPreRoll = [];
+          }
+        } else {
+          wakeVadChunks.push(int16Chunk);
+          if (rms > wakeVadPeak) wakeVadPeak = rms;
+          const endThresh = Math.max(0.015, Math.min(0.07, Math.max(wakeVadNoiseFloor * 2.1, wakeVadPeak * 0.22)));
+          if (rms >= endThresh) {
+            wakeVadLastSpeechAt = now;
+          }
+          if (now - wakeVadLastSpeechAt >= 550 || now - wakeVadStartedAt >= 2100) {
+            const chunksToSend = wakeVadChunks;
+            wakeVadSpeaking = false;
+            wakeVadChunks = [];
+            if (chunksToSend.length > 0 && ws && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({
+                action: "wake_audio",
+                pcm_b64: int16ArrayToBase64(chunksToSend),
+                sample_rate: TARGET_SAMPLE_RATE,
+              }));
+            }
+          }
+        }
+      };
+
+      wakeVadGain = ctxAudio.createGain();
+      wakeVadGain.gain.value = 0;
+      wakeVadSource.connect(wakeVadScript);
+      wakeVadScript.connect(wakeVadGain);
+      wakeVadGain.connect(ctxAudio.destination);
+    } catch (_) {
+      wakeNeedsPermission = true;
+      stopWakeWordListener();
+      updateWakeUi();
+    }
   }
 
   function startWakeWordListener() {
-    if (wakeRec || !shouldRunBrowserWakeWord()) return;
+    if (wakeRec || wakeVadActive || !shouldRunBrowserWakeWord()) return;
     if (performance.now() < wakeCooldownUntil) {
       scheduleWakeWordRestart(450);
+      return;
+    }
+    if (wakeUseVadFallback || !BrowserSpeechRec) {
+      startWakeVadFallback();
       return;
     }
     try {
@@ -394,25 +556,24 @@
       rec.lang = "es-MX";
       rec.continuous = true;
       rec.interimResults = true;
-      rec.maxAlternatives = 2;
+      rec.maxAlternatives = 3;
       wakeRec = rec;
+
+      rec.onstart = () => {
+        if (wakeRec === rec) {
+          wakeActive = true;
+          updateWakeUi();
+        }
+      };
 
       rec.onresult = (event) => {
         if (!shouldRunBrowserWakeWord()) return;
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const res = event.results[i];
           for (let j = 0; j < res.length; j++) {
-            const text = normalizeForWake(res[j].transcript);
-            if (WAKE_WORD_RE.test(text)) {
-              wakeCooldownUntil = performance.now() + 2000;
-              stopWakeWordListener();
-              unlockAudioContext();
-              playWakeChime();
-              setTimeout(() => {
-                if (currentUser && !isRecording && !isPlayingAudio && remote.state === "idle") {
-                  startBrowserRecording();
-                }
-              }, 160);
+            const transcript = res[j].transcript;
+            if (matchesWakeWord(transcript)) {
+              triggerWakeActivation();
               return;
             }
           }
@@ -421,16 +582,22 @@
 
       rec.onerror = (event) => {
         const err = event && event.error;
-        if (err === "not-allowed" || err === "service-not-allowed") {
+        if (err === "not-allowed") {
           wakeNeedsPermission = true;
           stopWakeWordListener();
           updateWakeUi();
+        } else if (err === "service-not-allowed" || err === "network") {
+          wakeUseVadFallback = true;
+          stopWakeWordListener();
+          scheduleWakeWordRestart(250);
         }
       };
 
       rec.onend = () => {
         if (wakeRec === rec) {
           wakeRec = null;
+          wakeActive = false;
+          updateWakeUi();
         }
         if (shouldRunBrowserWakeWord()) {
           scheduleWakeWordRestart(450);
@@ -440,7 +607,8 @@
       rec.start();
     } catch (_) {
       wakeRec = null;
-      scheduleWakeWordRestart(1200);
+      wakeActive = false;
+      scheduleWakeWordRestart(1000);
     }
   }
 
@@ -999,6 +1167,12 @@
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
+        if (msg.type === "wake_detected") {
+          if (currentUser && !isRecording && !isPlayingAudio && remote.state === "idle") {
+            triggerWakeActivation();
+          }
+          return;
+        }
         if (msg.type === "speak_audio" && msg.audio_b64) {
           playBrowserAudio(
             msg.audio_b64,
@@ -1705,10 +1879,15 @@
   window.addEventListener("pointerdown", () => {
     if (!currentUser) return;
     unlockAudioContext();
+    if (wakeNeedsPermission && wakeEnabled) {
+      wakeNeedsPermission = false;
+    }
     if (pendingGreetingAudio && remote.audioMode === "browser") {
       const pending = pendingGreetingAudio;
       pendingGreetingAudio = null;
       playBrowserAudio(pending.audioB64, pending.turnId, false, pending.text);
+    } else {
+      syncWakeWordState();
     }
   }, { capture: true });
 
