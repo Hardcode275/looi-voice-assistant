@@ -710,3 +710,15 @@ body {
   color: rgba(190, 245, 255, 0.5);
   padding: 4px 2px;
 }
+
+.gestures-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.gestures-grid .mini-pill-btn {
+  padding: 9px 8px;
+  text-align: center;
+}

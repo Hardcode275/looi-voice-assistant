@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=14" />
+  <link rel="stylesheet" href="/static/style.css?v=15" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -19,6 +19,9 @@
       </button>
       <button id="hoy-btn" class="user-pill" type="button" title="Tareas, hábitos y Pomodoro">
         📋 Hoy <span id="hoy-badge" class="hoy-badge hidden">0</span>
+      </button>
+      <button id="gestures-btn" class="user-pill" type="button" title="Expresiones y animaciones de Chuzy">
+        🎭 Gestos
       </button>
       <button id="wake-toggle-btn" class="user-pill wake-pill" type="button" title="Escucha manos libres diciendo 'Chuzy' o 'Hola Chuzy'">
         🎙 "Chuzy" / "Hola Chuzy"
@@ -149,6 +152,35 @@
       </div>
     </section>
 
+    <!-- Modal Gestos: Previsualizar expresiones y distracciones -->
+    <section id="gestures-overlay" class="modal-overlay hidden" aria-label="Expresiones de Chuzy">
+      <div class="modal-card hoy-card">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title-sm">Expresiones de Chuzy</h2>
+            <p class="modal-subtitle-sm">Toca una expresión o distracción para verla en vivo</p>
+          </div>
+          <button id="gestures-close-btn" class="close-x" type="button" aria-label="Cerrar">✕</button>
+        </div>
+
+        <div class="gestures-grid">
+          <button class="mini-pill-btn" type="button" data-gesture="happy">😄 Feliz</button>
+          <button class="mini-pill-btn" type="button" data-gesture="laugh">😆 Risa</button>
+          <button class="mini-pill-btn" type="button" data-gesture="complicit">😏 Complicidad</button>
+          <button class="mini-pill-btn" type="button" data-gesture="confident">😎 Seguro</button>
+          <button class="mini-pill-btn" type="button" data-gesture="oops">😅 Oops</button>
+          <button class="mini-pill-btn" type="button" data-gesture="shy">😳 Vergüenza</button>
+          <button class="mini-pill-btn" type="button" data-gesture="surprised">😲 Sorpresa</button>
+          <button class="mini-pill-btn" type="button" data-gesture="shock">😱 Shock</button>
+          <button class="mini-pill-btn" type="button" data-gesture="angry">😠 Enfado</button>
+          <button class="mini-pill-btn" type="button" data-gesture="sad">😢 Tristeza</button>
+          <button class="mini-pill-btn" type="button" data-gesture="curious">🤔 Curioso</button>
+          <button class="mini-pill-btn" type="button" data-toy="fly">🪰 Mosca pixel</button>
+          <button class="mini-pill-btn" type="button" data-toy="ball">⚽ Pelota</button>
+        </div>
+      </div>
+    </section>
+
     <!-- Modal de Perfil, Voz y Memoria Personal -->
     <section id="profile-overlay" class="modal-overlay hidden" aria-label="Perfil de usuario">
       <div class="modal-card">
@@ -193,6 +225,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=14"></script>
+  <script src="/static/face.js?v=15"></script>
 </body>
 </html>

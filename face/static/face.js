@@ -16,6 +16,7 @@
   const wakeToggleBtn = document.getElementById("wake-toggle-btn");
   const hoyBtn = document.getElementById("hoy-btn");
   const hoyBadge = document.getElementById("hoy-badge");
+  const gesturesBtn = document.getElementById("gestures-btn");
   const captionsToggleBtn = document.getElementById("captions-toggle-btn");
   const usagePill = document.getElementById("usage-pill");
   const timerBadge = document.getElementById("timer-badge");
@@ -35,6 +36,9 @@
   const hoyHabitInput = document.getElementById("hoy-habit-input");
   const hoyHabitList = document.getElementById("hoy-habit-list");
   const hoyTimerStop = document.getElementById("hoy-timer-stop");
+
+  const gesturesOverlay = document.getElementById("gestures-overlay");
+  const gesturesCloseBtn = document.getElementById("gestures-close-btn");
 
   const authOverlay = document.getElementById("auth-overlay");
   const googleLoginBtn = document.getElementById("google-login-btn");
@@ -246,100 +250,7 @@
   }
 
   function syncCaptionsUi() {
-    if (hoyBtn) {
-    hoyBtn.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (!currentUser || !hoyOverlay) return;
-      hoyOverlay.classList.remove("hidden");
-      syncWakeWordState();
-      refreshHoyData();
-    });
-  }
-  if (hoyCloseBtn) {
-    hoyCloseBtn.addEventListener("click", () => {
-      hoyOverlay.classList.add("hidden");
-      syncWakeWordState();
-    });
-  }
-  if (hoyOverlay) {
-    hoyOverlay.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (event.target === hoyOverlay) {
-        hoyOverlay.classList.add("hidden");
-        syncWakeWordState();
-      }
-    });
-  }
-  document.querySelectorAll("[data-timer-mins]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const mins = Number(btn.getAttribute("data-timer-mins") || 25);
-      const label = btn.getAttribute("data-timer-label") || "Pomodoro";
-      const mode = btn.getAttribute("data-timer-mode") || "focus";
-      try {
-        const res = await apiJson("/api/timers", {
-          method: "POST",
-          body: JSON.stringify({ duration_minutes: mins, label, mode }),
-        });
-        applyProductivitySync(res.active_timer, pendingTasksCount);
-      } catch (_) {}
-    });
-  });
-  const cancelTimerFromUi = async (event) => {
-    if (event) event.stopPropagation();
-    try {
-      await apiJson("/api/timers/cancel", { method: "POST" });
-      applyProductivitySync(null, pendingTasksCount);
-    } catch (_) {}
-  };
-  if (hoyTimerStop) hoyTimerStop.addEventListener("click", cancelTimerFromUi);
-  if (timerCancelBtn) timerCancelBtn.addEventListener("click", cancelTimerFromUi);
-
-  if (hoyTaskForm) {
-    hoyTaskForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const title = hoyTaskInput.value.trim();
-      if (!title) return;
-      const btn = hoyTaskForm.querySelector("button[type='submit']");
-      if (btn && btn.disabled) return;
-      if (btn) btn.disabled = true;
-      hoyTaskInput.value = "";
-      try {
-        await apiJson("/api/tasks", {
-          method: "POST",
-          body: JSON.stringify({ title }),
-        });
-        await refreshHoyData();
-      } catch (_) {
-        hoyTaskInput.value = title;
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    });
-  }
-  if (hoyHabitForm) {
-    hoyHabitForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const name = hoyHabitInput.value.trim();
-      if (!name) return;
-      const btn = hoyHabitForm.querySelector("button[type='submit']");
-      if (btn && btn.disabled) return;
-      if (btn) btn.disabled = true;
-      hoyHabitInput.value = "";
-      try {
-        await apiJson("/api/habits", {
-          method: "POST",
-          body: JSON.stringify({ name }),
-        });
-        await refreshHoyData();
-      } catch (_) {
-        hoyHabitInput.value = name;
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    });
-  }
-
-  if (captionsToggleBtn) {
+    if (captionsToggleBtn) {
       captionsToggleBtn.classList.toggle("active", captionsEnabled);
       captionsToggleBtn.classList.toggle("off", !captionsEnabled);
     }
@@ -359,10 +270,22 @@
     syncCaptionsUi();
   }
 
-  function setEmotionHint(emotion) {
-    const allowed = new Set(["happy", "neutral", "curious", "surprised", "thinking"]);
+  function setEmotionHint(emotion, durationMs = 4500) {
+    const allowed = new Set([
+      "happy", "laugh", "neutral", "curious", "surprised", "shock",
+      "shy", "complicit", "confident", "oops", "angry", "sad", "thinking",
+    ]);
     currentEmotion = allowed.has(emotion) ? emotion : "neutral";
-    emotionUntil = performance.now() + 4500;
+    emotionUntil = performance.now() + durationMs;
+  }
+
+  function triggerIdleToy(kind) {
+    idleToy = {
+      kind: kind === "ball" ? "ball" : "fly",
+      startedAt: performance.now(),
+      durationMs: kind === "ball" ? 4600 : 4800,
+    };
+    nextDistractionAt = performance.now() + 24000 + Math.random() * 14000;
   }
 
   function getSavedToken() {
@@ -445,7 +368,16 @@
     speakPulse: 0,
     cheekGlow: 0,
     tilt: 0,
+    lidTop: 0,
+    lidSlant: 0,
+    crescent: 0,
+    eyeAsym: 0,
   };
+
+  let idleToy = null; // { kind: "fly" | "ball", startedAt, durationMs }
+  let nextDistractionAt = performance.now() + 22000;
+  let toyEyeNormX = 0;
+  let toyEyeNormY = 0;
 
   // Partículas ambientales cian (pre-asignadas para 60 FPS sin basura en memoria)
   const particles = Array.from({ length: 28 }, (_, i) => ({
@@ -713,7 +645,8 @@
       !isDecodingAudio &&
       authOverlay.classList.contains("hidden") &&
       profileOverlay.classList.contains("hidden") &&
-      (!hoyOverlay || hoyOverlay.classList.contains("hidden"))
+      (!hoyOverlay || hoyOverlay.classList.contains("hidden")) &&
+      (!gesturesOverlay || gesturesOverlay.classList.contains("hidden"))
     );
   }
 
@@ -1251,6 +1184,7 @@
     userDot.classList.remove("hidden");
     profileOverlay.classList.add("hidden");
     if (hoyOverlay) hoyOverlay.classList.add("hidden");
+    if (gesturesOverlay) gesturesOverlay.classList.add("hidden");
     authOverlay.classList.remove("hidden");
     applyProductivitySync(null, 0);
     showCaptions("", "");
@@ -1640,6 +1574,48 @@
     });
   }
 
+  if (gesturesBtn && gesturesOverlay) {
+    gesturesBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!currentUser) return;
+      gesturesOverlay.classList.remove("hidden");
+      syncWakeWordState();
+    });
+  }
+  if (gesturesCloseBtn && gesturesOverlay) {
+    gesturesCloseBtn.addEventListener("click", () => {
+      gesturesOverlay.classList.add("hidden");
+      syncWakeWordState();
+    });
+  }
+  if (gesturesOverlay) {
+    gesturesOverlay.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (event.target === gesturesOverlay) {
+        gesturesOverlay.classList.add("hidden");
+        syncWakeWordState();
+      }
+    });
+  }
+  document.querySelectorAll("[data-gesture]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const expr = btn.getAttribute("data-gesture") || "happy";
+      idleToy = null;
+      setEmotionHint(expr, 5000);
+      if (gesturesOverlay) gesturesOverlay.classList.add("hidden");
+      syncWakeWordState();
+    });
+  });
+  document.querySelectorAll("[data-toy]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const toy = btn.getAttribute("data-toy") || "fly";
+      emotionUntil = 0;
+      triggerIdleToy(toy);
+      if (gesturesOverlay) gesturesOverlay.classList.add("hidden");
+      syncWakeWordState();
+    });
+  });
+
   if (captionsToggleBtn) {
     captionsToggleBtn.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -1877,7 +1853,8 @@
     if (
       !authOverlay.classList.contains("hidden") ||
       !profileOverlay.classList.contains("hidden") ||
-      (hoyOverlay && !hoyOverlay.classList.contains("hidden"))
+      (hoyOverlay && !hoyOverlay.classList.contains("hidden")) ||
+      (gesturesOverlay && !gesturesOverlay.classList.contains("hidden"))
     ) {
       return true;
     }
@@ -1896,7 +1873,8 @@
     if (
       !authOverlay.classList.contains("hidden") ||
       !profileOverlay.classList.contains("hidden") ||
-      (hoyOverlay && !hoyOverlay.classList.contains("hidden"))
+      (hoyOverlay && !hoyOverlay.classList.contains("hidden")) ||
+      (gesturesOverlay && !gesturesOverlay.classList.contains("hidden"))
     ) {
       return;
     }
@@ -1947,6 +1925,11 @@
     }
     if (event.code === "Escape" && hoyOverlay && !hoyOverlay.classList.contains("hidden")) {
       hoyOverlay.classList.add("hidden");
+      syncWakeWordState();
+      return;
+    }
+    if (event.code === "Escape" && gesturesOverlay && !gesturesOverlay.classList.contains("hidden")) {
+      gesturesOverlay.classList.add("hidden");
       syncWakeWordState();
       return;
     }
@@ -2016,6 +1999,41 @@
       }
     }
 
+    // Distracciones breves en reposo (mosca pixel o pelota) sin interrumpir tareas ni voz
+    if (
+      remote.state !== "idle" ||
+      !currentUser ||
+      !authOverlay.classList.contains("hidden") ||
+      !profileOverlay.classList.contains("hidden") ||
+      (hoyOverlay && !hoyOverlay.classList.contains("hidden")) ||
+      (gesturesOverlay && !gesturesOverlay.classList.contains("hidden"))
+    ) {
+      idleToy = null;
+    } else if (!idleToy && now >= nextDistractionAt && now >= emotionUntil) {
+      triggerIdleToy(Math.random() < 0.55 ? "fly" : "ball");
+    }
+
+    if (idleToy) {
+      const elapsed = now - idleToy.startedAt;
+      if (elapsed >= idleToy.durationMs) {
+        idleToy = null;
+        toyEyeNormX = 0;
+        toyEyeNormY = 0;
+      } else {
+        const p = elapsed / idleToy.durationMs;
+        if (idleToy.kind === "fly") {
+          const theta = p * Math.PI * 3.2;
+          toyEyeNormX = Math.sin(theta) * 0.72 + Math.cos(theta * 2.1) * 0.22;
+          toyEyeNormY = -0.35 + Math.sin(theta * 2) * 0.34;
+        } else {
+          // Pelota rebotando de un lado a otro
+          toyEyeNormX = (p * 2 - 1) * 0.95;
+          const bounceH = Math.abs(Math.sin(p * Math.PI * 4.5)) * (1 - p * 0.35);
+          toyEyeNormY = 0.58 - bounceH * 0.72;
+        }
+      }
+    }
+
     // Mirada sutil en reposo
     if (now >= nextGazeAt) {
       nextGazeAt = now + 1700 + Math.random() * 2500;
@@ -2056,28 +2074,80 @@
     let targetSpeakPulse = 0.0;
     let targetCheekGlow = 0.18;
     let targetTilt = 0.0;
+    let targetLidTop = 0.0;
+    let targetLidSlant = 0.0;
+    let targetCrescent = 0.0;
+    let targetEyeAsym = 0.0;
 
     if (remote.state === "idle") {
-      targetGazeX = idleTargetGazeX;
-      targetGazeY = idleTargetGazeY;
+      targetGazeX = idleToy ? toyEyeNormX * 30 : idleTargetGazeX;
+      targetGazeY = idleToy ? toyEyeNormY * 18 : idleTargetGazeY;
       targetMouthSmile = 0.30 + Math.sin(now * 0.0014) * 0.06;
       targetGlow = 0.95 + Math.sin(now * 0.002) * 0.1;
       targetCheekGlow = 0.22;
-      targetTilt = Math.sin(now * 0.0009) * 0.015;
+      targetTilt = idleToy ? toyEyeNormX * 0.05 : Math.sin(now * 0.0009) * 0.015;
       if (now < emotionUntil) {
         if (currentEmotion === "happy") {
-          targetArch = 0.42;
-          targetCheekGlow = 0.62;
-          targetMouthSmile = 0.52;
+          targetCrescent = 1.0;
+          targetCheekGlow = 0.45;
+          targetMouthSmile = 0.54;
+        } else if (currentEmotion === "laugh") {
+          targetCrescent = 1.0;
+          targetCheekGlow = 0.72;
+          targetMouthOpen = 0.24;
+          targetMouthSmile = 0.65;
+        } else if (currentEmotion === "complicit") {
+          targetLidTop = 0.42;
+          targetLidSlant = 0.14;
+          targetGazeX = 8;
+          targetTilt = -0.05;
+          targetMouthSmile = 0.42;
+        } else if (currentEmotion === "confident") {
+          targetLidTop = 0.24;
+          targetLidSlant = 0.32;
+          targetScaleX = 1.06;
+          targetMouthSmile = 0.38;
+        } else if (currentEmotion === "oops") {
+          targetLidTop = 0.22;
+          targetLidSlant = -0.18;
+          targetArch = 0.24;
+          targetMouthOpen = 0.14;
+          targetMouthSmile = 0.0;
+        } else if (currentEmotion === "shy") {
+          targetLidTop = 0.34;
+          targetCrescent = 0.35;
+          targetMouthSmile = 0.22;
+          targetTilt = 0.055;
         } else if (currentEmotion === "curious") {
-          targetTilt = 0.085;
+          targetTilt = 0.095;
           targetGazeX = 14;
           targetGazeY = -8;
-          targetScaleY = 1.07;
+          targetEyeAsym = 0.14;
         } else if (currentEmotion === "surprised") {
-          targetScaleX = 1.12;
+          targetScaleX = 1.13;
+          targetScaleY = 1.22;
+          targetMouthOpen = 0.32;
+          targetMouthSmile = 0.0;
+        } else if (currentEmotion === "shock") {
+          targetScaleX = 1.10;
           targetScaleY = 1.18;
-          targetMouthOpen = 0.28;
+          targetGazeX = -6;
+          targetGazeY = -4;
+          targetMouthOpen = 0.40;
+          targetMouthSmile = 0.0;
+        } else if (currentEmotion === "angry") {
+          targetLidTop = 0.36;
+          targetLidSlant = 0.62;
+          targetMouthSmile = -0.22;
+          targetCheekGlow = 0.0;
+          targetTilt = -0.04;
+        } else if (currentEmotion === "sad") {
+          targetLidTop = 0.28;
+          targetLidSlant = -0.46;
+          targetGazeY = 6;
+          targetMouthSmile = -0.26;
+          targetCheekGlow = 0.0;
+          targetTilt = 0.045;
         }
       }
     } else if (remote.state === "listening") {
@@ -2119,8 +2189,8 @@
     anim.eyeScaleX = lerp(anim.eyeScaleX, targetScaleX, dt * 8);
     anim.eyeScaleY = lerp(anim.eyeScaleY, targetScaleY, dt * 8);
     anim.eyeArch = lerp(anim.eyeArch, targetArch, dt * 7);
-    anim.gazeX = lerp(anim.gazeX, targetGazeX, dt * 5.5);
-    anim.gazeY = lerp(anim.gazeY, targetGazeY, dt * 5.5);
+    anim.gazeX = lerp(anim.gazeX, targetGazeX, dt * (idleToy ? 9.0 : 5.5));
+    anim.gazeY = lerp(anim.gazeY, targetGazeY, dt * (idleToy ? 9.0 : 5.5));
     anim.mouthOpen = lerp(anim.mouthOpen, targetMouthOpen, dt * 18);
     anim.mouthSmile = lerp(anim.mouthSmile, targetMouthSmile, dt * 8);
     anim.glow = lerp(anim.glow, targetGlow, dt * 8);
@@ -2129,6 +2199,10 @@
     anim.speakPulse = lerp(anim.speakPulse, targetSpeakPulse, dt * 10);
     anim.cheekGlow = lerp(anim.cheekGlow, targetCheekGlow, dt * 6);
     anim.tilt = lerp(anim.tilt, targetTilt, dt * 5);
+    anim.lidTop = lerp(anim.lidTop, targetLidTop, dt * 9);
+    anim.lidSlant = lerp(anim.lidSlant, targetLidSlant, dt * 9);
+    anim.crescent = lerp(anim.crescent, targetCrescent, dt * 9);
+    anim.eyeAsym = lerp(anim.eyeAsym, targetEyeAsym, dt * 8);
   }
 
   function drawAmbientAura(cx, cy, baseScale, now) {
@@ -2257,7 +2331,7 @@
     ctx.restore();
   }
 
-  function drawRoundedEye(cx, cy, w, h, radius, blinkAmount, archAmount, glowScale, now) {
+  function drawRoundedEye(cx, cy, w, h, radius, blinkAmount, archAmount, glowScale, now, sideSign = -1) {
     ctx.save();
     ctx.translate(cx, cy);
 
@@ -2266,6 +2340,22 @@
 
     ctx.shadowColor = CYAN;
     ctx.shadowBlur = 32 * glowScale;
+
+    // Modo arco feliz invertido (^ ^) para expresiones Feliz / Risa
+    if (anim.crescent > 0.45 && blinkAmount < 0.5) {
+      const arcW = w * 0.92;
+      const arcH = effectiveH * 0.42 * anim.crescent;
+      ctx.strokeStyle = CYAN;
+      ctx.lineCap = "round";
+      ctx.lineWidth = Math.max(10, w * 0.16);
+      ctx.beginPath();
+      ctx.moveTo(-arcW / 2, arcH * 0.42);
+      ctx.quadraticCurveTo(0, -arcH * 1.15, arcW / 2, arcH * 0.42);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
     ctx.fillStyle = CYAN;
 
     // Forma base del ojo redondeado tipo LOOI
@@ -2332,10 +2422,28 @@
 
     ctx.restore();
 
-    // Recorte inferior curvo sutil cuando sonríe al hablar ("happy eyes")
+    // Párpado superior inclinado (Complicidad, Seguro, Vergüenza, Enfado, Tristeza)
+    if ((anim.lidTop > 0.02 || Math.abs(anim.lidSlant) > 0.02) && effectiveH > 20) {
+      const baseCut = -effectiveH / 2 + effectiveH * anim.lidTop;
+      const slantDelta = effectiveH * 0.34 * anim.lidSlant;
+      const leftDrop = sideSign < 0 ? baseCut - slantDelta * 0.55 : baseCut + slantDelta * 0.55;
+      const rightDrop = sideSign < 0 ? baseCut + slantDelta * 0.55 : baseCut - slantDelta * 0.55;
+      ctx.fillStyle = BG;
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.58, -effectiveH * 0.68);
+      ctx.lineTo(w * 0.58, -effectiveH * 0.68);
+      ctx.lineTo(w * 0.58, rightDrop);
+      ctx.lineTo(-w * 0.58, leftDrop);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Recorte inferior curvo sutil cuando sonríe al hablar ("happy eyes") o "oops"
     if (archAmount > 0.05 && effectiveH > 26) {
       const cutLift = archAmount * effectiveH * 0.28;
       ctx.fillStyle = BG;
+      ctx.shadowBlur = 0;
       ctx.beginPath();
       ctx.moveTo(-w * 0.56, effectiveH * 0.55);
       ctx.quadraticCurveTo(0, effectiveH * 0.55 - cutLift * 1.9, w * 0.56, effectiveH * 0.55);
@@ -2345,6 +2453,190 @@
       ctx.fill();
     }
 
+    ctx.restore();
+  }
+
+  function drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, eyeY, baseScale, now) {
+    if (remote.state !== "idle" || now >= emotionUntil) return;
+    const expr = currentEmotion;
+    const fade = Math.min(1, (emotionUntil - now) / 600);
+    if (fade <= 0.02) return;
+
+    ctx.save();
+    ctx.globalAlpha = fade;
+
+    // 1. Risa de ojos: destellos y chispas arriba
+    if (expr === "laugh") {
+      ctx.strokeStyle = "#8cff66";
+      ctx.shadowColor = "#8cff66";
+      ctx.shadowBlur = 10;
+      ctx.lineWidth = Math.max(2, 2.6 * baseScale);
+      ctx.lineCap = "round";
+      const cy = eyeY - eyeH * 0.62;
+      for (const sx of [leftEyeX - eyeW * 0.35, rightEyeX + eyeW * 0.35]) {
+        for (let k = -1; k <= 1; k++) {
+          const ang = -Math.PI / 2 + k * 0.45;
+          ctx.beginPath();
+          ctx.moveTo(sx + Math.cos(ang) * 8 * baseScale, cy + Math.sin(ang) * 8 * baseScale);
+          ctx.lineTo(sx + Math.cos(ang) * 18 * baseScale, cy + Math.sin(ang) * 18 * baseScale);
+          ctx.stroke();
+        }
+      }
+      const midX = (leftEyeX + rightEyeX) / 2;
+      const midY = eyeY - eyeH * 0.75;
+      ctx.beginPath();
+      ctx.moveTo(midX - 6 * baseScale, midY);
+      ctx.lineTo(midX + 6 * baseScale, midY);
+      ctx.moveTo(midX, midY - 6 * baseScale);
+      ctx.lineTo(midX, midY + 6 * baseScale);
+      ctx.stroke();
+    }
+
+    // 2. Complicidad: estrella brillante arriba a la derecha
+    if (expr === "complicit") {
+      const sx = rightEyeX + eyeW * 0.78;
+      const sy = eyeY - eyeH * 0.56;
+      const rot = now * 0.0025;
+      ctx.strokeStyle = "#8cff66";
+      ctx.shadowColor = "#8cff66";
+      ctx.shadowBlur = 12;
+      ctx.lineWidth = Math.max(2, 2.4 * baseScale);
+      for (let i = 0; i < 4; i++) {
+        const a = rot + (i * Math.PI) / 4;
+        const r = (i % 2 === 0 ? 13 : 9) * baseScale;
+        ctx.beginPath();
+        ctx.moveTo(sx - Math.cos(a) * r, sy - Math.sin(a) * r);
+        ctx.lineTo(sx + Math.cos(a) * r, sy + Math.sin(a) * r);
+        ctx.stroke();
+      }
+    }
+
+    // 3. Seguro: rayos radiales alrededor de los ojos
+    if (expr === "confident") {
+      ctx.strokeStyle = "#8cff66";
+      ctx.shadowColor = "#8cff66";
+      ctx.shadowBlur = 10;
+      ctx.lineWidth = Math.max(2, 2.4 * baseScale);
+      ctx.lineCap = "round";
+      const midX = (leftEyeX + rightEyeX) / 2;
+      for (let i = 0; i < 8; i++) {
+        const a = Math.PI + (i / 7) * Math.PI;
+        const rx = 185 * baseScale;
+        const ry = 105 * baseScale;
+        ctx.beginPath();
+        ctx.moveTo(midX + Math.cos(a) * rx * 0.92, eyeY + Math.sin(a) * ry * 0.92);
+        ctx.lineTo(midX + Math.cos(a) * rx * 1.05, eyeY + Math.sin(a) * ry * 1.05);
+        ctx.stroke();
+      }
+    }
+
+    // 4. Oops / Shock: gotita de sudor animada
+    if (expr === "oops" || expr === "shock") {
+      const bob = Math.sin(now * 0.008) * 3 * baseScale;
+      const dx = rightEyeX + eyeW * 0.74;
+      const dy = eyeY - eyeH * 0.28 + bob;
+      ctx.fillStyle = "#9eff57";
+      ctx.shadowColor = "#9eff57";
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.moveTo(dx, dy - 12 * baseScale);
+      ctx.quadraticCurveTo(dx + 9 * baseScale, dy + 2 * baseScale, dx, dy + 10 * baseScale);
+      ctx.quadraticCurveTo(dx - 9 * baseScale, dy + 2 * baseScale, dx, dy - 12 * baseScale);
+      ctx.fill();
+    }
+
+    // 5. Vergüenza / Risa apenada: rubor rosa/coral diagonal debajo de ambos ojos
+    if (expr === "shy") {
+      ctx.strokeStyle = "#ff5c8a";
+      ctx.shadowColor = "#ff5c8a";
+      ctx.shadowBlur = 10;
+      ctx.lineWidth = Math.max(2.4, 3.0 * baseScale);
+      ctx.lineCap = "round";
+      const y = eyeY + eyeH * 0.62;
+      for (const cx of [leftEyeX, rightEyeX]) {
+        for (let i = -1; i <= 1; i++) {
+          const bx = cx + i * 13 * baseScale;
+          ctx.beginPath();
+          ctx.moveTo(bx - 5 * baseScale, y + 6 * baseScale);
+          ctx.lineTo(bx + 5 * baseScale, y - 6 * baseScale);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // 6. Enfado: símbolo rojo de vena manga en esquina superior derecha
+    if (expr === "angry") {
+      const ax = rightEyeX + eyeW * 0.78;
+      const ay = eyeY - eyeH * 0.56;
+      const pulse = 1 + Math.sin(now * 0.015) * 0.14;
+      const s = 9 * baseScale * pulse;
+      ctx.strokeStyle = "#ff4455";
+      ctx.shadowColor = "#ff4455";
+      ctx.shadowBlur = 14;
+      ctx.lineWidth = Math.max(2.4, 3.0 * baseScale);
+      ctx.lineCap = "round";
+      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        ctx.beginPath();
+        ctx.moveTo(ax + sx * s * 0.35, ay + sy * s);
+        ctx.quadraticCurveTo(ax + sx * s * 0.25, ay + sy * s * 0.25, ax + sx * s, ay + sy * s * 0.35);
+        ctx.stroke();
+      }
+    }
+
+    // 7. Tristeza: lágrimas azules cayendo bajo ambos ojos
+    if (expr === "sad") {
+      const flow = (now * 0.06) % (34 * baseScale);
+      ctx.fillStyle = "rgba(0, 175, 255, 0.82)";
+      ctx.shadowColor = "#00b8ff";
+      ctx.shadowBlur = 14;
+      for (const cx of [leftEyeX - eyeW * 0.1, rightEyeX + eyeW * 0.1]) {
+        const topY = eyeY + eyeH * 0.32;
+        const streamW = 16 * baseScale;
+        const streamH = 74 * baseScale;
+        ctx.beginPath();
+        ctx.roundRect(cx - streamW / 2, topY, streamW, streamH, 8 * baseScale);
+        ctx.fill();
+        ctx.fillStyle = "rgba(200, 245, 255, 0.55)";
+        ctx.beginPath();
+        ctx.arc(cx, topY + 10 * baseScale + flow, 4 * baseScale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "rgba(0, 175, 255, 0.82)";
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawIdleToy(w, h, baseScale, now) {
+    if (!idleToy || remote.state !== "idle") return;
+    const elapsed = now - idleToy.startedAt;
+    if (elapsed >= idleToy.durationMs) return;
+
+    const cx = w / 2 + toyEyeNormX * 220 * baseScale;
+    const cy = h / 2 - 12 * baseScale + toyEyeNormY * 140 * baseScale;
+    ctx.save();
+    if (idleToy.kind === "fly") {
+      const wingFlap = Math.sin(now * 0.08) * 5 * baseScale;
+      ctx.fillStyle = "#9eff57";
+      ctx.shadowColor = "#9eff57";
+      ctx.shadowBlur = 14;
+      ctx.fillRect(cx - 4 * baseScale, cy - 3 * baseScale, 8 * baseScale, 6 * baseScale);
+      ctx.fillStyle = "rgba(200, 255, 255, 0.85)";
+      ctx.fillRect(cx - 7 * baseScale, cy - 7 * baseScale + wingFlap * 0.3, 5 * baseScale, 4 * baseScale);
+      ctx.fillRect(cx + 2 * baseScale, cy - 7 * baseScale - wingFlap * 0.3, 5 * baseScale, 4 * baseScale);
+    } else {
+      const r = 11 * baseScale;
+      ctx.fillStyle = "#00e5ff";
+      ctx.shadowColor = "#00e5ff";
+      ctx.shadowBlur = 18;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+      ctx.beginPath();
+      ctx.arc(cx - r * 0.3, cy - r * 0.3, r * 0.28, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -2489,27 +2781,30 @@
       leftEyeX,
       faceCenterY,
       eyeW,
-      eyeH,
+      eyeH * (1 - anim.eyeAsym * 0.45),
       eyeRadius,
       anim.blinkL,
       anim.eyeArch,
       anim.glow,
-      now
+      now,
+      -1
     );
 
     drawRoundedEye(
       rightEyeX,
       faceCenterY,
       eyeW,
-      eyeH,
+      eyeH * (1 + anim.eyeAsym * 0.5),
       eyeRadius,
       anim.blinkR,
       anim.eyeArch,
       anim.glow,
-      now
+      now,
+      1
     );
 
     drawCheekAccents(leftEyeX, rightEyeX, faceCenterY, baseScale);
+    drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, faceCenterY, baseScale, now);
 
     const mouthX = w / 2 + anim.gazeX * 0.45 * baseScale;
     const mouthY = h / 2 + 108 * baseScale + anim.gazeY * 0.35 * baseScale;
@@ -2517,6 +2812,7 @@
 
     ctx.restore();
 
+    drawIdleToy(w, h, baseScale, now);
     drawListeningIndicator(w / 2, mouthY + 46 * baseScale, baseScale, now);
     drawThinkingDots(w / 2, mouthY + 42 * baseScale, baseScale, now);
 

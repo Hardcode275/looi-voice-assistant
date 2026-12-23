@@ -11,7 +11,21 @@ import unicodedata
 from google import genai
 from google.genai import types
 
-ALLOWED_EMOTIONS = ("happy", "neutral", "curious", "surprised", "thinking")
+ALLOWED_EMOTIONS = (
+    "happy",
+    "laugh",
+    "neutral",
+    "curious",
+    "surprised",
+    "shock",
+    "shy",
+    "complicit",
+    "confident",
+    "oops",
+    "angry",
+    "sad",
+    "thinking",
+)
 ALLOWED_ACTIONS = (
     "none",
     "add_task",
@@ -430,7 +444,7 @@ class GeminiAssistant:
             blocks.append(
                 'Responde ÚNICAMENTE con un objeto JSON válido sin markdown: '
                 '{"texto":"<máximo 1 o 2 oraciones cortas para leer en voz alta>",'
-                '"emocion":"happy|neutral|curious|surprised|thinking",'
+                '"emocion":"happy|laugh|neutral|curious|surprised|shock|shy|complicit|confident|oops|angry|sad|thinking",'
                 '"accion":{"tipo":"none|add_task|complete_task|add_habit|check_habit|start_timer|cancel_timer",'
                 '"titulo":"<opcional>","minutos":25}}'
             )
