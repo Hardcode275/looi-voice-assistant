@@ -1,6 +1,10 @@
 (() => {
   const canvas = document.getElementById("face-canvas");
   const ctx = canvas.getContext("2d");
+  const eyeBuf = document.createElement("canvas");
+  eyeBuf.width = 420;
+  eyeBuf.height = 420;
+  const eyeCtx = eyeBuf.getContext("2d");
   const stage = document.getElementById("stage");
   const talkBtn = document.getElementById("talk-btn");
   const stopResetBtn = document.getElementById("stop-reset-btn");
@@ -2356,24 +2360,28 @@
       return;
     }
 
-    ctx.fillStyle = CYAN;
+    // Dibuja el ojo y sus recortes en buffer transparente para que el resplandor abrace la forma exacta
+    eyeCtx.setTransform(1, 0, 0, 1, 0, 0);
+    eyeCtx.clearRect(0, 0, eyeBuf.width, eyeBuf.height);
+    eyeCtx.save();
+    eyeCtx.translate(210, 210);
+    eyeCtx.fillStyle = CYAN;
 
     // Forma base del ojo redondeado tipo LOOI
-    ctx.beginPath();
-    ctx.roundRect(-w / 2, -effectiveH / 2, w, effectiveH, r);
-    ctx.fill();
+    eyeCtx.beginPath();
+    eyeCtx.roundRect(-w / 2, -effectiveH / 2, w, effectiveH, r);
+    eyeCtx.fill();
 
     // Recorte y efectos internos dentro del ojo
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(-w / 2, -effectiveH / 2, w, effectiveH, r);
-    ctx.clip();
+    eyeCtx.save();
+    eyeCtx.beginPath();
+    eyeCtx.roundRect(-w / 2, -effectiveH / 2, w, effectiveH, r);
+    eyeCtx.clip();
 
     // Brillo interior tipo cristal OLED que sigue levemente la mirada
-    ctx.shadowBlur = 0;
     const specX = -w * 0.16 + anim.gazeX * 0.35;
     const specY = -effectiveH * 0.22 + anim.gazeY * 0.35;
-    const grad = ctx.createRadialGradient(
+    const grad = eyeCtx.createRadialGradient(
       specX,
       specY,
       w * 0.04,
@@ -2384,14 +2392,14 @@
     grad.addColorStop(0, "rgba(255, 255, 255, 0.34)");
     grad.addColorStop(0.45, "rgba(0, 229, 255, 0.06)");
     grad.addColorStop(1, "rgba(0, 120, 165, 0.24)");
-    ctx.fillStyle = grad;
-    ctx.fillRect(-w / 2, -effectiveH / 2, w, effectiveH);
+    eyeCtx.fillStyle = grad;
+    eyeCtx.fillRect(-w / 2, -effectiveH / 2, w, effectiveH);
 
     // Reflejo especular nítido superior
     if (effectiveH > 30) {
-      ctx.fillStyle = "rgba(255, 255, 255, 0.42)";
-      ctx.beginPath();
-      ctx.ellipse(
+      eyeCtx.fillStyle = "rgba(255, 255, 255, 0.42)";
+      eyeCtx.beginPath();
+      eyeCtx.ellipse(
         -w * 0.21 + anim.gazeX * 0.25,
         -effectiveH * 0.26 + anim.gazeY * 0.25,
         w * 0.11,
@@ -2400,59 +2408,59 @@
         0,
         Math.PI * 2
       );
-      ctx.fill();
+      eyeCtx.fill();
     }
 
     // Sutiles líneas de escaneo OLED
-    ctx.fillStyle = "rgba(0, 18, 28, 0.08)";
+    eyeCtx.fillStyle = "rgba(0, 18, 28, 0.08)";
     for (let y = -effectiveH / 2; y < effectiveH / 2; y += 5) {
-      ctx.fillRect(-w / 2, y, w, 1.5);
+      eyeCtx.fillRect(-w / 2, y, w, 1.5);
     }
 
     // Barrido holográfico suave mientras piensa
     if (anim.thinkPulse > 0.05) {
       const scanY = ((now * 0.12) % (effectiveH + 40)) - effectiveH / 2 - 20;
-      const scanGrad = ctx.createLinearGradient(0, scanY - 16, 0, scanY + 16);
+      const scanGrad = eyeCtx.createLinearGradient(0, scanY - 16, 0, scanY + 16);
       scanGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
       scanGrad.addColorStop(0.5, `rgba(255, 255, 255, ${0.32 * anim.thinkPulse})`);
       scanGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
-      ctx.fillStyle = scanGrad;
-      ctx.fillRect(-w / 2, scanY - 16, w, 32);
+      eyeCtx.fillStyle = scanGrad;
+      eyeCtx.fillRect(-w / 2, scanY - 16, w, 32);
     }
 
-    ctx.restore();
+    eyeCtx.restore();
 
-    // Párpado superior inclinado (Complicidad, Seguro, Vergüenza, Enfado, Tristeza)
+    // Recortes transparentes (párpado superior e inferior curvo) sin cajas negras sobre el aura
+    eyeCtx.globalCompositeOperation = "destination-out";
+    eyeCtx.fillStyle = "#000000";
+
     if ((anim.lidTop > 0.02 || Math.abs(anim.lidSlant) > 0.02) && effectiveH > 20) {
       const baseCut = -effectiveH / 2 + effectiveH * anim.lidTop;
       const slantDelta = effectiveH * 0.34 * anim.lidSlant;
       const leftDrop = sideSign < 0 ? baseCut - slantDelta * 0.55 : baseCut + slantDelta * 0.55;
       const rightDrop = sideSign < 0 ? baseCut + slantDelta * 0.55 : baseCut - slantDelta * 0.55;
-      ctx.fillStyle = BG;
-      ctx.shadowBlur = 0;
-      ctx.beginPath();
-      ctx.moveTo(-w * 0.58, -effectiveH * 0.68);
-      ctx.lineTo(w * 0.58, -effectiveH * 0.68);
-      ctx.lineTo(w * 0.58, rightDrop);
-      ctx.lineTo(-w * 0.58, leftDrop);
-      ctx.closePath();
-      ctx.fill();
+      eyeCtx.beginPath();
+      eyeCtx.moveTo(-w * 0.62, -effectiveH * 0.72);
+      eyeCtx.lineTo(w * 0.62, -effectiveH * 0.72);
+      eyeCtx.lineTo(w * 0.62, rightDrop);
+      eyeCtx.lineTo(-w * 0.62, leftDrop);
+      eyeCtx.closePath();
+      eyeCtx.fill();
     }
 
-    // Recorte inferior curvo sutil cuando sonríe al hablar ("happy eyes") o "oops"
     if (archAmount > 0.05 && effectiveH > 26) {
       const cutLift = archAmount * effectiveH * 0.28;
-      ctx.fillStyle = BG;
-      ctx.shadowBlur = 0;
-      ctx.beginPath();
-      ctx.moveTo(-w * 0.56, effectiveH * 0.55);
-      ctx.quadraticCurveTo(0, effectiveH * 0.55 - cutLift * 1.9, w * 0.56, effectiveH * 0.55);
-      ctx.lineTo(w * 0.56, effectiveH * 0.78);
-      ctx.lineTo(-w * 0.56, effectiveH * 0.78);
-      ctx.closePath();
-      ctx.fill();
+      eyeCtx.beginPath();
+      eyeCtx.moveTo(-w * 0.6, effectiveH * 0.55);
+      eyeCtx.quadraticCurveTo(0, effectiveH * 0.55 - cutLift * 1.9, w * 0.6, effectiveH * 0.55);
+      eyeCtx.lineTo(w * 0.6, effectiveH * 0.82);
+      eyeCtx.lineTo(-w * 0.6, effectiveH * 0.82);
+      eyeCtx.closePath();
+      eyeCtx.fill();
     }
 
+    eyeCtx.restore();
+    ctx.drawImage(eyeBuf, -210, -210);
     ctx.restore();
   }
 
