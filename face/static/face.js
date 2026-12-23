@@ -14,12 +14,27 @@
   const userDot = document.getElementById("user-dot");
   const userNameLabel = document.getElementById("user-name-label");
   const wakeToggleBtn = document.getElementById("wake-toggle-btn");
+  const hoyBtn = document.getElementById("hoy-btn");
+  const hoyBadge = document.getElementById("hoy-badge");
   const captionsToggleBtn = document.getElementById("captions-toggle-btn");
   const usagePill = document.getElementById("usage-pill");
+  const timerBadge = document.getElementById("timer-badge");
+  const timerLabelTxt = document.getElementById("timer-label-txt");
+  const timerCancelBtn = document.getElementById("timer-cancel-btn");
   const captionsHud = document.getElementById("captions-hud");
   const captionUser = document.getElementById("caption-user");
   const captionBot = document.getElementById("caption-bot");
   const logoutBtn = document.getElementById("logout-btn");
+
+  const hoyOverlay = document.getElementById("hoy-overlay");
+  const hoyCloseBtn = document.getElementById("hoy-close-btn");
+  const hoyTaskForm = document.getElementById("hoy-task-form");
+  const hoyTaskInput = document.getElementById("hoy-task-input");
+  const hoyTaskList = document.getElementById("hoy-task-list");
+  const hoyHabitForm = document.getElementById("hoy-habit-form");
+  const hoyHabitInput = document.getElementById("hoy-habit-input");
+  const hoyHabitList = document.getElementById("hoy-habit-list");
+  const hoyTimerStop = document.getElementById("hoy-timer-stop");
 
   const authOverlay = document.getElementById("auth-overlay");
   const googleLoginBtn = document.getElementById("google-login-btn");
@@ -61,6 +76,167 @@
   })();
   let currentEmotion = "neutral";
   let emotionUntil = 0;
+  let activeTimer = null;
+  let pendingTasksCount = 0;
+
+  function formatMmSs(totalSec) {
+    const s = Math.max(0, Math.floor(totalSec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  function renderTimerBadge() {
+    if (!timerBadge || !timerLabelTxt) return;
+    if (!currentUser || !activeTimer) {
+      timerBadge.classList.add("hidden");
+      return;
+    }
+    const remSec = Math.max(0, Math.ceil((activeTimer.endsAtMs - Date.now()) / 1000));
+    if (remSec <= 0) {
+      timerBadge.classList.add("hidden");
+      return;
+    }
+    timerLabelTxt.textContent = `${formatMmSs(remSec)} • ${activeTimer.label || "Pomodoro"}`;
+    timerBadge.classList.remove("hidden");
+  }
+
+  function applyProductivitySync(timerObj, pendingCount) {
+    if (typeof pendingCount === "number") {
+      pendingTasksCount = pendingCount;
+      if (hoyBadge) {
+        hoyBadge.textContent = String(pendingCount);
+        hoyBadge.classList.toggle("hidden", pendingCount <= 0);
+      }
+    }
+    if (timerObj && Number(timerObj.remaining_seconds) > 0) {
+      activeTimer = {
+        label: timerObj.label || "Pomodoro",
+        mode: timerObj.mode || "focus",
+        duration_seconds: Math.max(10, Number(timerObj.duration_seconds) || 1500),
+        endsAtMs: Date.now() + Number(timerObj.remaining_seconds) * 1000,
+      };
+    } else {
+      activeTimer = null;
+    }
+    renderTimerBadge();
+    if (hoyOverlay && !hoyOverlay.classList.contains("hidden")) {
+      refreshHoyData();
+    }
+  }
+
+  async function refreshHoyData() {
+    if (!currentUser) return;
+    try {
+      const [tData, hData] = await Promise.all([apiJson("/api/tasks"), apiJson("/api/habits")]);
+      applyProductivitySync(activeTimer ? { ...activeTimer, remaining_seconds: Math.max(0, Math.ceil((activeTimer.endsAtMs - Date.now()) / 1000)) } : null, tData.pending_count);
+      renderTaskList(tData.tasks || []);
+      renderHabitList(hData.habits || []);
+    } catch (_) {}
+  }
+
+  function renderTaskList(tasks) {
+    if (!hoyTaskList) return;
+    hoyTaskList.textContent = "";
+    if (!tasks.length) {
+      const li = document.createElement("li");
+      li.className = "hoy-empty";
+      li.textContent = "Sin tareas aún. Pídele a Chuzy o agrega una arriba.";
+      hoyTaskList.appendChild(li);
+      return;
+    }
+    for (const t of tasks) {
+      const li = document.createElement("li");
+      li.className = `hoy-item${t.status === "done" ? " done" : ""}`;
+      const left = document.createElement("label");
+      left.className = "hoy-item-left";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = t.status === "done";
+      cb.addEventListener("change", async () => {
+        try {
+          await apiJson(`/api/tasks/${t.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: cb.checked ? "done" : "pending" }),
+          });
+          await refreshHoyData();
+        } catch (_) {}
+      });
+      const span = document.createElement("span");
+      span.className = "hoy-item-title";
+      span.textContent = t.title;
+      left.appendChild(cb);
+      left.appendChild(span);
+
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "timer-cancel-x";
+      del.textContent = "✕";
+      del.title = "Eliminar tarea";
+      del.addEventListener("click", async () => {
+        try {
+          await apiJson(`/api/tasks/${t.id}`, { method: "DELETE" });
+          await refreshHoyData();
+        } catch (_) {}
+      });
+
+      li.appendChild(left);
+      li.appendChild(del);
+      hoyTaskList.appendChild(li);
+    }
+  }
+
+  function renderHabitList(habits) {
+    if (!hoyHabitList) return;
+    hoyHabitList.textContent = "";
+    if (!habits.length) {
+      const li = document.createElement("li");
+      li.className = "hoy-empty";
+      li.textContent = "Sin hábitos aún. Crea uno para llevar tu racha.";
+      hoyHabitList.appendChild(li);
+      return;
+    }
+    for (const h of habits) {
+      const li = document.createElement("li");
+      li.className = `hoy-item${h.done_today ? " done" : ""}`;
+      const left = document.createElement("div");
+      left.className = "hoy-item-left";
+      const checkBtn = document.createElement("button");
+      checkBtn.type = "button";
+      checkBtn.className = "mini-pill-btn";
+      checkBtn.textContent = h.done_today ? `✓ ${h.streak}d` : `Hoy (${h.streak}d)`;
+      checkBtn.disabled = Boolean(h.done_today);
+      checkBtn.addEventListener("click", async () => {
+        try {
+          await apiJson(`/api/habits/${h.id}/checkin`, { method: "POST" });
+          await refreshHoyData();
+        } catch (_) {}
+      });
+      const span = document.createElement("span");
+      span.className = "hoy-item-title";
+      span.textContent = h.name;
+      left.appendChild(checkBtn);
+      left.appendChild(span);
+
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "timer-cancel-x";
+      del.textContent = "✕";
+      del.title = "Eliminar hábito";
+      del.addEventListener("click", async () => {
+        try {
+          await apiJson(`/api/habits/${h.id}`, { method: "DELETE" });
+          await refreshHoyData();
+        } catch (_) {}
+      });
+
+      li.appendChild(left);
+      li.appendChild(del);
+      hoyHabitList.appendChild(li);
+    }
+  }
+
+  setInterval(renderTimerBadge, 500);
 
   function applyUsageBadge(usage) {
     if (!usagePill || !usage) return;
@@ -70,7 +246,100 @@
   }
 
   function syncCaptionsUi() {
-    if (captionsToggleBtn) {
+    if (hoyBtn) {
+    hoyBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!currentUser || !hoyOverlay) return;
+      hoyOverlay.classList.remove("hidden");
+      syncWakeWordState();
+      refreshHoyData();
+    });
+  }
+  if (hoyCloseBtn) {
+    hoyCloseBtn.addEventListener("click", () => {
+      hoyOverlay.classList.add("hidden");
+      syncWakeWordState();
+    });
+  }
+  if (hoyOverlay) {
+    hoyOverlay.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (event.target === hoyOverlay) {
+        hoyOverlay.classList.add("hidden");
+        syncWakeWordState();
+      }
+    });
+  }
+  document.querySelectorAll("[data-timer-mins]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mins = Number(btn.getAttribute("data-timer-mins") || 25);
+      const label = btn.getAttribute("data-timer-label") || "Pomodoro";
+      const mode = btn.getAttribute("data-timer-mode") || "focus";
+      try {
+        const res = await apiJson("/api/timers", {
+          method: "POST",
+          body: JSON.stringify({ duration_minutes: mins, label, mode }),
+        });
+        applyProductivitySync(res.active_timer, pendingTasksCount);
+      } catch (_) {}
+    });
+  });
+  const cancelTimerFromUi = async (event) => {
+    if (event) event.stopPropagation();
+    try {
+      await apiJson("/api/timers/cancel", { method: "POST" });
+      applyProductivitySync(null, pendingTasksCount);
+    } catch (_) {}
+  };
+  if (hoyTimerStop) hoyTimerStop.addEventListener("click", cancelTimerFromUi);
+  if (timerCancelBtn) timerCancelBtn.addEventListener("click", cancelTimerFromUi);
+
+  if (hoyTaskForm) {
+    hoyTaskForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const title = hoyTaskInput.value.trim();
+      if (!title) return;
+      const btn = hoyTaskForm.querySelector("button[type='submit']");
+      if (btn && btn.disabled) return;
+      if (btn) btn.disabled = true;
+      hoyTaskInput.value = "";
+      try {
+        await apiJson("/api/tasks", {
+          method: "POST",
+          body: JSON.stringify({ title }),
+        });
+        await refreshHoyData();
+      } catch (_) {
+        hoyTaskInput.value = title;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+  if (hoyHabitForm) {
+    hoyHabitForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const name = hoyHabitInput.value.trim();
+      if (!name) return;
+      const btn = hoyHabitForm.querySelector("button[type='submit']");
+      if (btn && btn.disabled) return;
+      if (btn) btn.disabled = true;
+      hoyHabitInput.value = "";
+      try {
+        await apiJson("/api/habits", {
+          method: "POST",
+          body: JSON.stringify({ name }),
+        });
+        await refreshHoyData();
+      } catch (_) {
+        hoyHabitInput.value = name;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  if (captionsToggleBtn) {
       captionsToggleBtn.classList.toggle("active", captionsEnabled);
       captionsToggleBtn.classList.toggle("off", !captionsEnabled);
     }
@@ -443,7 +712,8 @@
       !isPlayingAudio &&
       !isDecodingAudio &&
       authOverlay.classList.contains("hidden") &&
-      profileOverlay.classList.contains("hidden")
+      profileOverlay.classList.contains("hidden") &&
+      (!hoyOverlay || hoyOverlay.classList.contains("hidden"))
     );
   }
 
@@ -980,7 +1250,9 @@
     userAvatar.classList.add("hidden");
     userDot.classList.remove("hidden");
     profileOverlay.classList.add("hidden");
+    if (hoyOverlay) hoyOverlay.classList.add("hidden");
     authOverlay.classList.remove("hidden");
+    applyProductivitySync(null, 0);
     showCaptions("", "");
     try {
       const savedUser = localStorage.getItem(USERNAME_STORAGE_KEY) || "";
@@ -1082,6 +1354,7 @@
         const data = await apiJson("/api/auth/me");
         if (data.audio_mode) remote.audioMode = data.audio_mode;
         if (data.usage) applyUsageBadge(data.usage);
+        applyProductivitySync(data.active_timer || null, data.pending_tasks_count);
         googleOauthEnabled = Boolean(data.google_oauth_enabled);
         if (data.authenticated && data.user) {
           if (data.session_token) {
@@ -1274,6 +1547,99 @@
     syncWakeWordState();
   });
 
+  if (hoyBtn) {
+    hoyBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!currentUser || !hoyOverlay) return;
+      hoyOverlay.classList.remove("hidden");
+      syncWakeWordState();
+      refreshHoyData();
+    });
+  }
+  if (hoyCloseBtn) {
+    hoyCloseBtn.addEventListener("click", () => {
+      hoyOverlay.classList.add("hidden");
+      syncWakeWordState();
+    });
+  }
+  if (hoyOverlay) {
+    hoyOverlay.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (event.target === hoyOverlay) {
+        hoyOverlay.classList.add("hidden");
+        syncWakeWordState();
+      }
+    });
+  }
+  document.querySelectorAll("[data-timer-mins]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mins = Number(btn.getAttribute("data-timer-mins") || 25);
+      const label = btn.getAttribute("data-timer-label") || "Pomodoro";
+      const mode = btn.getAttribute("data-timer-mode") || "focus";
+      try {
+        const res = await apiJson("/api/timers", {
+          method: "POST",
+          body: JSON.stringify({ duration_minutes: mins, label, mode }),
+        });
+        applyProductivitySync(res.active_timer, pendingTasksCount);
+      } catch (_) {}
+    });
+  });
+  const cancelTimerFromUi = async (event) => {
+    if (event) event.stopPropagation();
+    try {
+      await apiJson("/api/timers/cancel", { method: "POST" });
+      applyProductivitySync(null, pendingTasksCount);
+    } catch (_) {}
+  };
+  if (hoyTimerStop) hoyTimerStop.addEventListener("click", cancelTimerFromUi);
+  if (timerCancelBtn) timerCancelBtn.addEventListener("click", cancelTimerFromUi);
+
+  if (hoyTaskForm) {
+    hoyTaskForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const title = hoyTaskInput.value.trim();
+      if (!title) return;
+      const btn = hoyTaskForm.querySelector("button[type='submit']");
+      if (btn && btn.disabled) return;
+      if (btn) btn.disabled = true;
+      hoyTaskInput.value = "";
+      try {
+        await apiJson("/api/tasks", {
+          method: "POST",
+          body: JSON.stringify({ title }),
+        });
+        await refreshHoyData();
+      } catch (_) {
+        hoyTaskInput.value = title;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+  if (hoyHabitForm) {
+    hoyHabitForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const name = hoyHabitInput.value.trim();
+      if (!name) return;
+      const btn = hoyHabitForm.querySelector("button[type='submit']");
+      if (btn && btn.disabled) return;
+      if (btn) btn.disabled = true;
+      hoyHabitInput.value = "";
+      try {
+        await apiJson("/api/habits", {
+          method: "POST",
+          body: JSON.stringify({ name }),
+        });
+        await refreshHoyData();
+      } catch (_) {
+        hoyHabitInput.value = name;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
   if (captionsToggleBtn) {
     captionsToggleBtn.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -1340,7 +1706,26 @@
           return;
         }
         if (msg.type === "ws_ready") {
+          if ("active_timer" in msg || "pending_tasks_count" in msg) {
+            applyProductivitySync(msg.active_timer || null, msg.pending_tasks_count);
+          }
           sendInitialGreetingIfNeeded();
+          return;
+        }
+        if (msg.type === "productivity_sync") {
+          applyProductivitySync(msg.active_timer || null, msg.pending_tasks_count);
+          return;
+        }
+        if (msg.type === "timer_finished") {
+          applyProductivitySync(null, msg.pending_tasks_count);
+          playWakeChime();
+          spawnRipple(1.4);
+          setEmotionHint("happy");
+          if (msg.text) {
+            showCaptions("", msg.text);
+            remote.statusText = msg.text;
+            updateHud();
+          }
           return;
         }
         if (msg.type === "wake_detected") {
@@ -1489,7 +1874,11 @@
   }
 
   function isModalOrTyping(event) {
-    if (!authOverlay.classList.contains("hidden") || !profileOverlay.classList.contains("hidden")) {
+    if (
+      !authOverlay.classList.contains("hidden") ||
+      !profileOverlay.classList.contains("hidden") ||
+      (hoyOverlay && !hoyOverlay.classList.contains("hidden"))
+    ) {
       return true;
     }
     const tag = event && event.target && event.target.tagName;
@@ -1504,7 +1893,11 @@
       showAuthOverlay();
       return;
     }
-    if (!authOverlay.classList.contains("hidden") || !profileOverlay.classList.contains("hidden")) {
+    if (
+      !authOverlay.classList.contains("hidden") ||
+      !profileOverlay.classList.contains("hidden") ||
+      (hoyOverlay && !hoyOverlay.classList.contains("hidden"))
+    ) {
       return;
     }
     if (pendingGreetingAudio && remote.audioMode === "browser") {
@@ -1549,6 +1942,11 @@
     }
     if (event.code === "Escape" && !profileOverlay.classList.contains("hidden")) {
       profileOverlay.classList.add("hidden");
+      syncWakeWordState();
+      return;
+    }
+    if (event.code === "Escape" && hoyOverlay && !hoyOverlay.classList.contains("hidden")) {
+      hoyOverlay.classList.add("hidden");
       syncWakeWordState();
       return;
     }
@@ -1757,6 +2155,32 @@
     ctx.beginPath();
     ctx.ellipse(cx, cy + 12 * baseScale, visorRx, visorRy, 0, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Arco de progreso Pomodoro alrededor del marco visor sin tapar los ojos
+    if (activeTimer) {
+      const remMs = Math.max(0, activeTimer.endsAtMs - Date.now());
+      const totalMs = Math.max(1000, activeTimer.duration_seconds * 1000);
+      if (remMs > 0) {
+        const progress = Math.max(0.02, Math.min(1, 1 - remMs / totalMs));
+        ctx.setLineDash([]);
+        ctx.strokeStyle = activeTimer.mode === "break" ? "#6dffb8" : CYAN;
+        ctx.shadowColor = activeTimer.mode === "break" ? "#6dffb8" : CYAN;
+        ctx.shadowBlur = 16;
+        ctx.lineCap = "round";
+        ctx.lineWidth = Math.max(2.6, 3.6 * baseScale);
+        ctx.beginPath();
+        ctx.ellipse(
+          cx,
+          cy + 12 * baseScale,
+          visorRx + 8 * baseScale,
+          visorRy + 8 * baseScale,
+          0,
+          -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * progress
+        );
+        ctx.stroke();
+      }
+    }
     ctx.restore();
   }
 

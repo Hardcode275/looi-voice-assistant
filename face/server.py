@@ -51,6 +51,28 @@ class ChatApiRequest(BaseModel):
     utc_offset_minutes: Optional[int] = None
 
 
+class TaskCreateRequest(BaseModel):
+    title: str
+    priority: str = "normal"
+    due_at: Optional[str] = None
+
+
+class TaskUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    status: Optional[str] = None
+    priority: Optional[str] = None
+
+
+class HabitCreateRequest(BaseModel):
+    name: str
+
+
+class TimerCreateRequest(BaseModel):
+    duration_minutes: int = 25
+    label: str = "Pomodoro"
+    mode: str = "focus"
+
+
 class _AuthRateLimiter:
     """Limita intentos fallidos/repetidos de autenticación por IP en ventana móvil."""
 
@@ -316,6 +338,7 @@ def create_app(
     on_device_chat: Optional[
         Callable[[UserRecord, str, str, Optional[int]], Awaitable[dict[str, Any]]]
     ] = None,
+    on_productivity_changed: Optional[Callable[[int], Awaitable[None]]] = None,
     google_client_id: str = "",
     google_client_secret: str = "",
     public_base_url: str = "",
@@ -392,6 +415,8 @@ def create_app(
             "user": user.to_public_dict() if user is not None else None,
             "session_token": token if (user is not None and token) else "",
             "usage": usage_data,
+            "active_timer": store.get_active_timer(user.id) if user is not None else None,
+            "pending_tasks_count": store.count_pending_tasks(user.id) if user is not None else 0,
             "allowed_voices": list(ALLOWED_VOICES),
             "audio_mode": hub.audio_mode,
             "google_oauth_enabled": google_enabled,
@@ -672,6 +697,103 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
             body.utc_offset_minutes,
         )
 
+    @app.get("/api/tasks")
+    async def list_tasks_api(request: Request) -> dict[str, Any]:
+        user = require_user(request)
+        return {
+            "tasks": store.list_tasks(user.id),
+            "pending_count": store.count_pending_tasks(user.id),
+        }
+
+    @app.post("/api/tasks")
+    async def create_task_api(body: TaskCreateRequest, request: Request) -> dict[str, Any]:
+        user = require_user(request)
+        try:
+            task = store.create_task(user.id, body.title, priority=body.priority, due_at=body.due_at)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if on_productivity_changed is not None:
+            await on_productivity_changed(user.id)
+        return {"task": task}
+
+    @app.patch("/api/tasks/{task_id}")
+    async def update_task_api(task_id: int, body: TaskUpdateRequest, request: Request) -> dict[str, Any]:
+        user = require_user(request)
+        updated = store.update_task(
+            user.id, task_id, title=body.title, status=body.status, priority=body.priority
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Tarea no encontrada.")
+        if on_productivity_changed is not None:
+            await on_productivity_changed(user.id)
+        return {"task": updated}
+
+    @app.delete("/api/tasks/{task_id}")
+    async def delete_task_api(task_id: int, request: Request) -> dict[str, bool]:
+        user = require_user(request)
+        if not store.delete_task(user.id, task_id):
+            raise HTTPException(status_code=404, detail="Tarea no encontrada.")
+        if on_productivity_changed is not None:
+            await on_productivity_changed(user.id)
+        return {"ok": True}
+
+    @app.get("/api/habits")
+    async def list_habits_api(request: Request) -> dict[str, Any]:
+        user = require_user(request)
+        return {"habits": store.list_habits(user.id)}
+
+    @app.post("/api/habits")
+    async def create_habit_api(body: HabitCreateRequest, request: Request) -> dict[str, Any]:
+        user = require_user(request)
+        try:
+            habit = store.create_habit(user.id, body.name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if on_productivity_changed is not None:
+            await on_productivity_changed(user.id)
+        return {"habit": habit}
+
+    @app.post("/api/habits/{habit_id}/checkin")
+    async def checkin_habit_api(habit_id: int, request: Request) -> dict[str, Any]:
+        user = require_user(request)
+        habit = store.checkin_habit(user.id, habit_id)
+        if habit is None:
+            raise HTTPException(status_code=404, detail="Hábito no encontrado.")
+        if on_productivity_changed is not None:
+            await on_productivity_changed(user.id)
+        return {"habit": habit}
+
+    @app.delete("/api/habits/{habit_id}")
+    async def delete_habit_api(habit_id: int, request: Request) -> dict[str, bool]:
+        user = require_user(request)
+        if not store.delete_habit(user.id, habit_id):
+            raise HTTPException(status_code=404, detail="Hábito no encontrado.")
+        if on_productivity_changed is not None:
+            await on_productivity_changed(user.id)
+        return {"ok": True}
+
+    @app.get("/api/timers/active")
+    async def get_active_timer_api(request: Request) -> dict[str, Any]:
+        user = require_user(request)
+        return {"active_timer": store.get_active_timer(user.id)}
+
+    @app.post("/api/timers")
+    async def start_timer_api(body: TimerCreateRequest, request: Request) -> dict[str, Any]:
+        user = require_user(request)
+        mins = max(1, min(180, int(body.duration_minutes)))
+        timer = store.start_timer(user.id, mins * 60, label=body.label, mode=body.mode)
+        if on_productivity_changed is not None:
+            await on_productivity_changed(user.id)
+        return {"active_timer": timer}
+
+    @app.post("/api/timers/cancel")
+    async def cancel_timer_api(request: Request) -> dict[str, bool]:
+        user = require_user(request)
+        cancelled = store.cancel_active_timer(user.id)
+        if cancelled and on_productivity_changed is not None:
+            await on_productivity_changed(user.id)
+        return {"ok": True, "cancelled": cancelled}
+
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
         if not _is_valid_origin(websocket, public_base_url):
@@ -710,11 +832,19 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
             hub._user_clients.setdefault(user.id, set()).add(client_id)
             hub._session_clients.setdefault(session_hash, set()).add(client_id)
             await websocket.send_json(hub._payload(client_id))
-            await websocket.send_json({"type": "ws_ready"})
+            await websocket.send_json({
+                "type": "ws_ready",
+                "active_timer": store.get_active_timer(user.id),
+                "pending_tasks_count": store.count_pending_tasks(user.id),
+            })
         else:
             session_hash = hash_session_token(token)
             client_id = await hub.connect(websocket, user.id, session_hash)
-            await websocket.send_json({"type": "ws_ready"})
+            await websocket.send_json({
+                "type": "ws_ready",
+                "active_timer": store.get_active_timer(user.id),
+                "pending_tasks_count": store.count_pending_tasks(user.id),
+            })
 
         try:
             while True:

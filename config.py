@@ -42,7 +42,7 @@ class Settings:
     wake_word_enabled: bool = True
     db_path: str = "data/chuzy.db"
     database_url: str = ""
-    max_output_tokens: int = 120
+    max_output_tokens: int = 150
     daily_message_limit: int = 50
     price_input_per_1m: float = 0.075
     price_output_per_1m: float = 0.30
@@ -92,7 +92,7 @@ class Settings:
             wake_word_enabled=os.getenv("WAKE_WORD_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off"),
             db_path=(os.getenv("CHUZY_DB_PATH", "data/chuzy.db").strip() or "data/chuzy.db"),
             database_url=os.getenv("DATABASE_URL", "").strip(),
-            max_output_tokens=max(50, int((os.getenv("MAX_OUTPUT_TOKENS", "120").strip() or "120"))),
+            max_output_tokens=max(50, int((os.getenv("MAX_OUTPUT_TOKENS", "150").strip() or "150"))),
             daily_message_limit=max(1, int((os.getenv("DAILY_MESSAGE_LIMIT", "50").strip() or "50"))),
             price_input_per_1m=max(0.0, float((os.getenv("PRICE_INPUT_PER_1M", "0.075").strip() or "0.075"))),
             price_output_per_1m=max(0.0, float((os.getenv("PRICE_OUTPUT_PER_1M", "0.30").strip() or "0.30"))),

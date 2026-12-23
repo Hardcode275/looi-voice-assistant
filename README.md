@@ -163,9 +163,12 @@ looi-voice-assistant/
   - `R`: reiniciar historial de conversación (en estado `idle`).
   - `Esc`: detener proceso activo o cerrar modal de perfil.
 - **Endpoints HTTP / WebSocket:**
-  - `GET /` — Interfaz visual de Chuzy.
+  - `GET /` — Interfaz visual de Chuzy (con anillo Pomodoro, subtítulos y panel `📋 Hoy`).
   - `GET /health` — Estado del servidor y modo de audio activo.
   - `GET /api/auth/me`, `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout` — Gestión de cuentas y sesiones.
   - `GET /api/auth/google/login`, `GET /api/auth/google/callback` — Inicio de sesión con Google.
   - `PUT /api/profile`, `GET /api/history`, `POST /api/history/clear` — Perfil, voz, notas e historial por usuario.
-  - `WS /ws` — Canal en tiempo real para estados del rostro, audio del navegador y eventos de voz.
+  - `GET /api/usage` — Consumo diario frente a `DAILY_MESSAGE_LIMIT`, tokens/caracteres del mes y costo estimado en USD.
+  - `GET/POST/PATCH/DELETE /api/tasks`, `GET/POST/DELETE /api/habits`, `POST /api/habits/{id}/checkin`, `GET /api/timers/active`, `POST /api/timers`, `POST /api/timers/cancel` — Tareas, hábitos y Pomodoro por usuario (sincronizados por voz y panel visual).
+  - `POST /api/chat` — API REST liviana para hardware (`ESP32-S3` / `Raspberry Pi`) autenticada por sesión o `X-Device-Key` (`DEVICE_API_KEY`).
+  - `WS /ws` — Canal en tiempo real para estados del rostro, emociones, timers, audio del navegador y eventos de voz.

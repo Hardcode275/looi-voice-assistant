@@ -12,6 +12,15 @@ from google import genai
 from google.genai import types
 
 ALLOWED_EMOTIONS = ("happy", "neutral", "curious", "surprised", "thinking")
+ALLOWED_ACTIONS = (
+    "none",
+    "add_task",
+    "complete_task",
+    "add_habit",
+    "check_habit",
+    "start_timer",
+    "cancel_timer",
+)
 
 _SPANISH_DAYS = (
     "lunes",
@@ -47,6 +56,7 @@ class AssistantReply:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     source: str = "llm"
+    accion: Optional[dict[str, Any]] = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +66,7 @@ class LocalRouteResult:
     texto: str
     emocion: str = "neutral"
     action: Optional[str] = None
+    accion: Optional[dict[str, Any]] = None
 
 
 def _clean_for_speech(text: str) -> str:
@@ -191,14 +202,117 @@ def try_local_route(
             emocion="happy",
         )
 
+    # Pomodoro / Temporizador (0 tokens)
+    m_pom = re.fullmatch(
+        r"(?:chuzy\s+)?(?:(?:inicia|empieza|pon|arranca|activa)(?:\s+un|\s+el)?\s+)?"
+        r"(?:pomodoro|modo concentracion|enfoque|temporizador|timer|descanso)"
+        r"(?:\s+(?:de\s+)?(\d{1,3})\s*(?:min|minuto|minutos))?",
+        q,
+    )
+    if m_pom:
+        is_break = "descanso" in q
+        default_mins = 5 if is_break else 25
+        mins = int(m_pom.group(1)) if (m_pom and m_pom.group(1)) else default_mins
+        mins = max(1, min(180, mins))
+        label = "Descanso" if is_break else ("Enfoque" if ("pomodoro" in q or "concentracion" in q or "enfoque" in q) else "Temporizador")
+        mode = "break" if is_break else ("focus" if label == "Enfoque" else "timer")
+        return LocalRouteResult(
+            texto=f"Listo, inicié {label.lower()} de {mins} minutos.",
+            emocion="happy",
+            action="start_timer",
+            accion={"tipo": "start_timer", "titulo": label, "mode": mode, "minutos": mins},
+        )
+
+    if q in (
+        "cuanto falta",
+        "cuanto falta del pomodoro",
+        "cuanto queda del pomodoro",
+        "cuanto falta del temporizador",
+        "tiempo restante",
+        "como va el pomodoro",
+        "como va el temporizador",
+    ):
+        return LocalRouteResult(texto="", emocion="neutral", action="status_timer")
+
+    if q in (
+        "cancela el temporizador",
+        "cancela el pomodoro",
+        "deten el pomodoro",
+        "para el pomodoro",
+        "cancela el timer",
+        "quita el temporizador",
+    ):
+        return LocalRouteResult(
+            texto="Temporizador cancelado.",
+            emocion="neutral",
+            action="cancel_timer",
+            accion={"tipo": "cancel_timer"},
+        )
+
+    # Tareas y hábitos rápidos (0 tokens)
+    if q in (
+        "que tareas tengo",
+        "que tareas tengo pendientes",
+        "cuales son mis tareas",
+        "mis tareas",
+        "mis pendientes",
+        "pendientes de hoy",
+    ):
+        return LocalRouteResult(texto="", emocion="neutral", action="list_tasks")
+
+    if q in (
+        "limpia tareas completadas",
+        "borra tareas completadas",
+        "elimina tareas completadas",
+    ):
+        return LocalRouteResult(texto="", emocion="happy", action="clear_completed_tasks")
+
+    if q in (
+        "mis habitos",
+        "mis habitos de hoy",
+        "que habitos tengo",
+        "como van mis habitos",
+    ):
+        return LocalRouteResult(texto="", emocion="neutral", action="list_habits")
+
+    m_add_task = re.match(r"^(?:chuzy\s+)?(?:agrega|anade|anota|crea)\s+(?:la\s+|una\s+)?tarea\s+(.+)$", q)
+    if m_add_task and m_add_task.group(1).strip():
+        titulo = m_add_task.group(1).strip().capitalize()
+        return LocalRouteResult(
+            texto=f"Anoté la tarea: {titulo}.",
+            emocion="happy",
+            action="add_task",
+            accion={"tipo": "add_task", "titulo": titulo},
+        )
+
     return None
 
 
-def _parse_structured_reply(raw_text: str) -> tuple[str, str]:
-    """Extrae texto limpio y emoción desde JSON (con tolerancia a JSON parcial)."""
+def _normalize_action(raw_action: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(raw_action, dict):
+        return None
+    tipo = str(raw_action.get("tipo", "none") or "none").strip().lower()
+    if tipo not in ALLOWED_ACTIONS or tipo == "none":
+        return None
+    out: dict[str, Any] = {"tipo": tipo}
+    titulo = str(raw_action.get("titulo", "") or "").strip()[:140]
+    if titulo:
+        out["titulo"] = titulo
+    if "minutos" in raw_action and raw_action["minutos"] is not None:
+        try:
+            out["minutos"] = max(1, min(180, int(raw_action["minutos"])))
+        except (TypeError, ValueError):
+            pass
+    if "mode" in raw_action and raw_action["mode"] in ("focus", "break", "timer"):
+        out["mode"] = raw_action["mode"]
+    return out
+
+
+def _parse_structured_reply(raw_text: str) -> tuple[str, str, Optional[dict[str, Any]]]:
+    """Extrae texto limpio, emoción y acción opcional desde JSON."""
     raw = (raw_text or "").strip()
     if not raw:
-        return "No pude generar una respuesta en este momento.", "neutral"
+        return "No pude generar una respuesta en este momento.", "neutral", None
 
     candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE).strip()
     try:
@@ -208,8 +322,9 @@ def _parse_structured_reply(raw_text: str) -> tuple[str, str]:
             emocion = str(obj.get("emocion", "") or obj.get("emotion", "neutral")).strip().lower()
             if emocion not in ALLOWED_EMOTIONS:
                 emocion = "neutral"
+            accion = _normalize_action(obj.get("accion") or obj.get("action"))
             if texto:
-                return texto, emocion
+                return texto, emocion, accion
     except Exception:
         pass
 
@@ -221,9 +336,9 @@ def _parse_structured_reply(raw_text: str) -> tuple[str, str]:
         texto = _clean_for_speech(extracted)
         emocion = m_emo.group(1).lower() if m_emo and m_emo.group(1).lower() in ALLOWED_EMOTIONS else "neutral"
         if texto:
-            return texto, emocion
+            return texto, emocion, None
 
-    return _clean_for_speech(candidate), "neutral"
+    return _clean_for_speech(candidate), "neutral", None
 
 
 def _extract_token_counts(response: Any, prompt: str, raw_text: str) -> tuple[int, int]:
@@ -314,7 +429,10 @@ class GeminiAssistant:
         if json_mode:
             blocks.append(
                 'Responde ÚNICAMENTE con un objeto JSON válido sin markdown: '
-                '{"texto":"<máximo 1 o 2 oraciones cortas para leer en voz alta>","emocion":"happy|neutral|curious|surprised|thinking"}'
+                '{"texto":"<máximo 1 o 2 oraciones cortas para leer en voz alta>",'
+                '"emocion":"happy|neutral|curious|surprised|thinking",'
+                '"accion":{"tipo":"none|add_task|complete_task|add_habit|check_habit|start_timer|cancel_timer",'
+                '"titulo":"<opcional>","minutos":25}}'
             )
             return types.GenerateContentConfig(
                 system_instruction="\n\n".join(blocks),
@@ -390,7 +508,7 @@ class GeminiAssistant:
                     print(f"[LLM] Cambiando a modelo rápido: {model_name}", flush=True)
                     self._active_model = model_name
                 raw_text = response.text or ""
-                texto, emocion = _parse_structured_reply(raw_text)
+                texto, emocion, accion = _parse_structured_reply(raw_text)
                 p_tok, c_tok = _extract_token_counts(response, prompt, raw_text)
                 return AssistantReply(
                     texto=texto,
@@ -398,6 +516,7 @@ class GeminiAssistant:
                     prompt_tokens=p_tok,
                     completion_tokens=c_tok,
                     source="llm",
+                    accion=accion,
                 )
             except Exception as exc:
                 last_exc = exc

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=13" />
+  <link rel="stylesheet" href="/static/style.css?v=14" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -16,6 +16,9 @@
         <span id="user-dot" class="user-dot"></span>
         <span id="user-name-label">Usuario</span>
         <span class="gear">⚙</span>
+      </button>
+      <button id="hoy-btn" class="user-pill" type="button" title="Tareas, hábitos y Pomodoro">
+        📋 Hoy <span id="hoy-badge" class="hoy-badge hidden">0</span>
       </button>
       <button id="wake-toggle-btn" class="user-pill wake-pill" type="button" title="Escucha manos libres diciendo 'Chuzy' o 'Hola Chuzy'">
         🎙 "Chuzy" / "Hola Chuzy"
@@ -32,6 +35,11 @@
     <button id="fullscreen-btn" class="corner-btn" title="Pantalla completa (F)" aria-label="Pantalla completa">
       ⛶
     </button>
+
+    <div id="timer-badge" class="timer-badge hidden" aria-live="polite">
+      <span id="timer-label-txt">25:00 • Enfoque</span>
+      <button id="timer-cancel-btn" class="timer-cancel-x" type="button" title="Cancelar temporizador">✕</button>
+    </div>
 
     <div id="captions-hud" class="captions-hud hidden" aria-live="polite">
       <p id="caption-user" class="caption-user hidden"></p>
@@ -100,6 +108,47 @@
       </div>
     </section>
 
+    <!-- Modal Hoy: Pomodoro, Tareas y Hábitos -->
+    <section id="hoy-overlay" class="modal-overlay hidden" aria-label="Productividad de hoy">
+      <div class="modal-card hoy-card">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title-sm">Hoy con Chuzy</h2>
+            <p class="modal-subtitle-sm">Pomodoro, tareas pendientes y hábitos</p>
+          </div>
+          <button id="hoy-close-btn" class="close-x" type="button" aria-label="Cerrar">✕</button>
+        </div>
+
+        <div class="hoy-section">
+          <div class="hoy-sec-title">⏱ Temporizador / Pomodoro</div>
+          <div class="pomodoro-btns">
+            <button class="mini-pill-btn" type="button" data-timer-mins="25" data-timer-label="Enfoque" data-timer-mode="focus">Enfoque 25m</button>
+            <button class="mini-pill-btn" type="button" data-timer-mins="5" data-timer-label="Descanso" data-timer-mode="break">Descanso 5m</button>
+            <button class="mini-pill-btn" type="button" data-timer-mins="10" data-timer-label="Temporizador" data-timer-mode="timer">Timer 10m</button>
+            <button id="hoy-timer-stop" class="mini-danger-btn" type="button">Detener</button>
+          </div>
+        </div>
+
+        <div class="hoy-section">
+          <div class="hoy-sec-title">✅ Tareas</div>
+          <form id="hoy-task-form" class="hoy-add-row">
+            <input id="hoy-task-input" type="text" maxlength="140" placeholder="Nueva tarea..." required />
+            <button class="mini-primary-btn" type="submit">+</button>
+          </form>
+          <ul id="hoy-task-list" class="hoy-list"></ul>
+        </div>
+
+        <div class="hoy-section">
+          <div class="hoy-sec-title">🔥 Hábitos diarios</div>
+          <form id="hoy-habit-form" class="hoy-add-row">
+            <input id="hoy-habit-input" type="text" maxlength="80" placeholder="Nuevo hábito..." required />
+            <button class="mini-primary-btn" type="submit">+</button>
+          </form>
+          <ul id="hoy-habit-list" class="hoy-list"></ul>
+        </div>
+      </div>
+    </section>
+
     <!-- Modal de Perfil, Voz y Memoria Personal -->
     <section id="profile-overlay" class="modal-overlay hidden" aria-label="Perfil de usuario">
       <div class="modal-card">
@@ -144,6 +193,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=13"></script>
+  <script src="/static/face.js?v=14"></script>
 </body>
 </html>

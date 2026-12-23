@@ -270,6 +270,43 @@ class UserStore:
                         PRIMARY KEY (user_id, date)
                     );
                     """,
+                    """
+                    CREATE TABLE IF NOT EXISTS tasks (
+                        id SERIAL PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        title TEXT NOT NULL,
+                        priority TEXT NOT NULL DEFAULT 'normal',
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        due_at TEXT,
+                        created_at TEXT NOT NULL,
+                        completed_at TEXT
+                    );
+                    """,
+                    "CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id, status, id);",
+                    """
+                    CREATE TABLE IF NOT EXISTS habits (
+                        id SERIAL PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        name TEXT NOT NULL,
+                        streak INTEGER NOT NULL DEFAULT 0,
+                        last_done_date TEXT,
+                        created_at TEXT NOT NULL
+                    );
+                    """,
+                    "CREATE INDEX IF NOT EXISTS idx_habits_user ON habits(user_id, id);",
+                    """
+                    CREATE TABLE IF NOT EXISTS timers (
+                        id SERIAL PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        label TEXT NOT NULL,
+                        mode TEXT NOT NULL DEFAULT 'focus',
+                        duration_seconds INTEGER NOT NULL,
+                        ends_at TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'running',
+                        created_at TEXT NOT NULL
+                    );
+                    """,
+                    "CREATE INDEX IF NOT EXISTS idx_timers_user ON timers(user_id, status, ends_at);",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT;",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT NOT NULL DEFAULT '';",
@@ -329,6 +366,43 @@ class UserStore:
                         tts_chars INTEGER NOT NULL DEFAULT 0,
                         PRIMARY KEY (user_id, date)
                     );
+
+                    CREATE TABLE IF NOT EXISTS tasks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        title TEXT NOT NULL,
+                        priority TEXT NOT NULL DEFAULT 'normal',
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        due_at TEXT,
+                        created_at TEXT NOT NULL,
+                        completed_at TEXT
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id, status, id);
+
+                    CREATE TABLE IF NOT EXISTS habits (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        name TEXT NOT NULL,
+                        streak INTEGER NOT NULL DEFAULT 0,
+                        last_done_date TEXT,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_habits_user ON habits(user_id, id);
+
+                    CREATE TABLE IF NOT EXISTS timers (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        label TEXT NOT NULL,
+                        mode TEXT NOT NULL DEFAULT 'focus',
+                        duration_seconds INTEGER NOT NULL,
+                        ends_at TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'running',
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_timers_user ON timers(user_id, status, ends_at);
                     """
                 )
 
@@ -934,3 +1008,397 @@ class UserStore:
             "month_tts_chars": m_tts,
             "estimated_cost_usd": round(cost_usd, 6),
         }
+
+    # ----------------- Tareas, Hábitos y Temporizadores (Fase 1) -----------------
+
+    @staticmethod
+    def _row_to_task(row: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "title": str(row["title"]),
+            "priority": str(row["priority"]),
+            "status": str(row["status"]),
+            "due_at": str(row["due_at"]) if row["due_at"] else None,
+            "created_at": str(row["created_at"]),
+            "completed_at": str(row["completed_at"]) if row["completed_at"] else None,
+        }
+
+    def create_task(
+        self,
+        user_id: int,
+        title: str,
+        priority: str = "normal",
+        due_at: Optional[str] = None,
+    ) -> dict[str, Any]:
+        clean_title = title.strip()[:140]
+        if not clean_title:
+            raise ValueError("El título de la tarea no puede estar vacío.")
+        prio = priority.strip().lower()
+        if prio not in ("low", "normal", "high"):
+            prio = "normal"
+        now_iso = _utc_now().isoformat()
+        with self._lock:
+            new_id = self._insert_returning_id(
+                """
+                INSERT INTO tasks (user_id, title, priority, status, due_at, created_at)
+                VALUES (?, ?, ?, 'pending', ?, ?)
+                """,
+                (user_id, clean_title, prio, due_at, now_iso),
+            )
+            row = self._exec("SELECT * FROM tasks WHERE id = ?", (new_id,), fetch="one")
+            return self._row_to_task(row)
+
+    def list_tasks(
+        self,
+        user_id: int,
+        status: Optional[str] = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if status in ("pending", "done"):
+                rows = self._exec(
+                    """
+                    SELECT * FROM tasks
+                    WHERE user_id = ? AND status = ?
+                    ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, id DESC
+                    LIMIT ?
+                    """,
+                    (user_id, status, limit),
+                    fetch="all",
+                )
+            else:
+                rows = self._exec(
+                    """
+                    SELECT * FROM tasks
+                    WHERE user_id = ?
+                    ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END,
+                             CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
+                             id DESC
+                    LIMIT ?
+                    """,
+                    (user_id, limit),
+                    fetch="all",
+                )
+            return [self._row_to_task(r) for r in rows]
+
+    def count_pending_tasks(self, user_id: int) -> int:
+        with self._lock:
+            row = self._exec(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE user_id = ? AND status = 'pending'",
+                (user_id,),
+                fetch="one",
+            )
+            return int(row["cnt"]) if row else 0
+
+    def update_task(
+        self,
+        user_id: int,
+        task_id: int,
+        *,
+        title: Optional[str] = None,
+        status: Optional[str] = None,
+        priority: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._exec(
+                "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
+                (task_id, user_id),
+                fetch="one",
+            )
+            if row is None:
+                return None
+            new_title = title.strip()[:140] if (title is not None and title.strip()) else str(row["title"])
+            new_status = status.strip().lower() if status in ("pending", "done") else str(row["status"])
+            new_prio = priority.strip().lower() if priority in ("low", "normal", "high") else str(row["priority"])
+            completed_at = _utc_now().isoformat() if new_status == "done" else None
+            self._exec(
+                """
+                UPDATE tasks
+                SET title = ?, status = ?, priority = ?, completed_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (new_title, new_status, new_prio, completed_at, task_id, user_id),
+                commit=True,
+            )
+            updated = self._exec("SELECT * FROM tasks WHERE id = ?", (task_id,), fetch="one")
+            return self._row_to_task(updated)
+
+    def complete_task_by_query(self, user_id: int, query: str = "") -> Optional[dict[str, Any]]:
+        q = query.strip().lower()
+        pending = self.list_tasks(user_id, status="pending", limit=30)
+        if not pending:
+            return None
+        match = None
+        if q:
+            for t in pending:
+                if q in t["title"].lower() or t["title"].lower() in q:
+                    match = t
+                    break
+            if match is None:
+                q_words = [w for w in re.findall(r"[a-z0-9áéíóúñ]+", q) if len(w) >= 3]
+                for t in pending:
+                    t_low = t["title"].lower()
+                    if any(w in t_low for w in q_words):
+                        match = t
+                        break
+        if match is None and not q:
+            match = pending[0]
+        if match is None:
+            return None
+        return self.update_task(user_id, int(match["id"]), status="done")
+
+    def clear_completed_tasks(self, user_id: int) -> int:
+        with self._lock:
+            row = self._exec(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE user_id = ? AND status = 'done'",
+                (user_id,),
+                fetch="one",
+            )
+            cnt = int(row["cnt"]) if row else 0
+            if cnt > 0:
+                self._exec(
+                    "DELETE FROM tasks WHERE user_id = ? AND status = 'done'",
+                    (user_id,),
+                    commit=True,
+                )
+            return cnt
+
+    def delete_task(self, user_id: int, task_id: int) -> bool:
+        with self._lock:
+            row = self._exec(
+                "SELECT id FROM tasks WHERE id = ? AND user_id = ?",
+                (task_id, user_id),
+                fetch="one",
+            )
+            if row is None:
+                return False
+            self._exec("DELETE FROM tasks WHERE id = ? AND user_id = ?", (task_id, user_id), commit=True)
+            return True
+
+    @staticmethod
+    def _row_to_habit(row: Mapping[str, Any], today: str) -> dict[str, Any]:
+        last_done = str(row["last_done_date"]) if row["last_done_date"] else None
+        return {
+            "id": int(row["id"]),
+            "name": str(row["name"]),
+            "streak": int(row["streak"]),
+            "last_done_date": last_done,
+            "done_today": last_done == today,
+            "created_at": str(row["created_at"]),
+        }
+
+    def create_habit(self, user_id: int, name: str) -> dict[str, Any]:
+        clean_name = name.strip()[:80]
+        if not clean_name:
+            raise ValueError("El nombre del hábito no puede estar vacío.")
+        now_iso = _utc_now().isoformat()
+        today = _today_str()
+        with self._lock:
+            new_id = self._insert_returning_id(
+                """
+                INSERT INTO habits (user_id, name, streak, last_done_date, created_at)
+                VALUES (?, ?, 0, NULL, ?)
+                """,
+                (user_id, clean_name, now_iso),
+            )
+            row = self._exec("SELECT * FROM habits WHERE id = ?", (new_id,), fetch="one")
+            return self._row_to_habit(row, today)
+
+    def list_habits(self, user_id: int, today_str: Optional[str] = None) -> list[dict[str, Any]]:
+        today = (today_str or _today_str()).strip()
+        with self._lock:
+            rows = self._exec(
+                "SELECT * FROM habits WHERE user_id = ? ORDER BY id DESC",
+                (user_id,),
+                fetch="all",
+            )
+            return [self._row_to_habit(r, today) for r in rows]
+
+    def checkin_habit(
+        self,
+        user_id: int,
+        habit_id: int,
+        today_str: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        today = (today_str or _today_str()).strip()
+        yesterday = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+        with self._lock:
+            row = self._exec(
+                "SELECT * FROM habits WHERE id = ? AND user_id = ?",
+                (habit_id, user_id),
+                fetch="one",
+            )
+            if row is None:
+                return None
+            last_done = str(row["last_done_date"]) if row["last_done_date"] else None
+            streak = int(row["streak"])
+            if last_done == today:
+                return self._row_to_habit(row, today)
+            new_streak = streak + 1 if last_done == yesterday else 1
+            self._exec(
+                """
+                UPDATE habits
+                SET streak = ?, last_done_date = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (new_streak, today, habit_id, user_id),
+                commit=True,
+            )
+            updated = self._exec("SELECT * FROM habits WHERE id = ?", (habit_id,), fetch="one")
+            return self._row_to_habit(updated, today)
+
+    def checkin_habit_by_query(
+        self,
+        user_id: int,
+        query: str = "",
+        today_str: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        q = query.strip().lower()
+        habits = self.list_habits(user_id, today_str=today_str)
+        if not habits:
+            return None
+        target = None
+        if q:
+            for h in habits:
+                if q in h["name"].lower() or h["name"].lower() in q:
+                    target = h
+                    break
+        if target is None:
+            for h in habits:
+                if not h["done_today"]:
+                    target = h
+                    break
+        if target is None:
+            target = habits[0]
+        return self.checkin_habit(user_id, int(target["id"]), today_str=today_str)
+
+    def delete_habit(self, user_id: int, habit_id: int) -> bool:
+        with self._lock:
+            row = self._exec(
+                "SELECT id FROM habits WHERE id = ? AND user_id = ?",
+                (habit_id, user_id),
+                fetch="one",
+            )
+            if row is None:
+                return False
+            self._exec("DELETE FROM habits WHERE id = ? AND user_id = ?", (habit_id, user_id), commit=True)
+            return True
+
+    @staticmethod
+    def _row_to_timer(row: Mapping[str, Any], now_utc: Optional[datetime] = None) -> dict[str, Any]:
+        ref = now_utc or _utc_now()
+        ends_at_str = str(row["ends_at"])
+        try:
+            ends_dt = datetime.fromisoformat(ends_at_str)
+        except ValueError:
+            ends_dt = ref
+        rem = max(0, int((ends_dt - ref).total_seconds()))
+        return {
+            "id": int(row["id"]),
+            "label": str(row["label"]),
+            "mode": str(row["mode"]),
+            "duration_seconds": int(row["duration_seconds"]),
+            "remaining_seconds": rem,
+            "ends_at": ends_at_str,
+            "status": str(row["status"]),
+        }
+
+    def start_timer(
+        self,
+        user_id: int,
+        duration_seconds: int,
+        label: str = "Pomodoro",
+        mode: str = "focus",
+    ) -> dict[str, Any]:
+        dur = max(10, min(4 * 3600, int(duration_seconds)))
+        clean_label = (label.strip() or "Pomodoro")[:40]
+        clean_mode = mode if mode in ("focus", "break", "timer") else "focus"
+        now = _utc_now()
+        ends_at = now + timedelta(seconds=dur)
+        with self._lock:
+            self._exec(
+                "UPDATE timers SET status = 'cancelled' WHERE user_id = ? AND status = 'running'",
+                (user_id,),
+            )
+            new_id = self._insert_returning_id(
+                """
+                INSERT INTO timers (user_id, label, mode, duration_seconds, ends_at, status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'running', ?)
+                """,
+                (user_id, clean_label, clean_mode, dur, ends_at.isoformat(), now.isoformat()),
+            )
+            row = self._exec("SELECT * FROM timers WHERE id = ?", (new_id,), fetch="one")
+            return self._row_to_timer(row, now)
+
+    def get_active_timer(self, user_id: int) -> Optional[dict[str, Any]]:
+        now = _utc_now()
+        with self._lock:
+            row = self._exec(
+                """
+                SELECT * FROM timers
+                WHERE user_id = ? AND status = 'running'
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (user_id,),
+                fetch="one",
+            )
+            if row is None:
+                return None
+            timer_dict = self._row_to_timer(row, now)
+            if timer_dict["remaining_seconds"] <= 0:
+                self._exec(
+                    "UPDATE timers SET status = 'completed' WHERE id = ?",
+                    (timer_dict["id"],),
+                    commit=True,
+                )
+                return None
+            return timer_dict
+
+    def cancel_active_timer(self, user_id: int) -> bool:
+        with self._lock:
+            row = self._exec(
+                "SELECT id FROM timers WHERE user_id = ? AND status = 'running' LIMIT 1",
+                (user_id,),
+                fetch="one",
+            )
+            if row is None:
+                return False
+            self._exec(
+                "UPDATE timers SET status = 'cancelled' WHERE user_id = ? AND status = 'running'",
+                (user_id,),
+                commit=True,
+            )
+            return True
+
+    def pop_newly_expired_timers(self) -> list[dict[str, Any]]:
+        """Marca como completados los timers vencidos y devuelve lista para notificar por WS."""
+        now_iso = _utc_now().isoformat()
+        with self._lock:
+            rows = self._exec(
+                """
+                SELECT id, user_id, label, mode, duration_seconds
+                FROM timers
+                WHERE status = 'running' AND ends_at <= ?
+                """,
+                (now_iso,),
+                fetch="all",
+            )
+            if not rows:
+                return []
+            expired = [
+                {
+                    "id": int(r["id"]),
+                    "user_id": int(r["user_id"]),
+                    "label": str(r["label"]),
+                    "mode": str(r["mode"]),
+                    "duration_seconds": int(r["duration_seconds"]),
+                }
+                for r in rows
+            ]
+            self._exec(
+                "UPDATE timers SET status = 'completed' WHERE status = 'running' AND ends_at <= ?",
+                (now_iso,),
+                commit=True,
+            )
+            return expired

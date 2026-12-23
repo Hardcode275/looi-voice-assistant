@@ -266,6 +266,85 @@ class AssistantOrchestrator:
                 f"Perfil de {user.display_name} guardado",
             )
 
+    async def broadcast_productivity(self, user_id: int) -> None:
+        """Sincroniza timer activo y conteo de tareas pendientes en todas las pestañas del usuario."""
+        cids = self.hub.get_user_client_ids(user_id)
+        if not cids:
+            return
+        payload = {
+            "type": "productivity_sync",
+            "active_timer": self.store.get_active_timer(user_id),
+            "pending_tasks_count": self.store.count_pending_tasks(user_id),
+        }
+        for cid in cids:
+            await self.hub.send_event(cid, payload)
+
+    async def run_timer_watcher(self) -> None:
+        """Vigila temporizadores/Pomodoro terminados y notifica por WebSocket y voz."""
+        while True:
+            try:
+                await asyncio.sleep(1.5)
+                expired_list = self.store.pop_newly_expired_timers()
+                for item in expired_list:
+                    user_id = int(item["user_id"])
+                    label = str(item["label"] or "Pomodoro")
+                    notice_text = f"Tiempo terminado. Finalizó tu sesión de {label}."
+                    cids = self.hub.get_user_client_ids(user_id)
+                    if not cids:
+                        continue
+                    pending_count = self.store.count_pending_tasks(user_id)
+                    for cid in cids:
+                        await self.hub.send_event(
+                            cid,
+                            {
+                                "type": "timer_finished",
+                                "timer": item,
+                                "text": notice_text,
+                                "active_timer": None,
+                                "pending_tasks_count": pending_count,
+                            },
+                        )
+                        session = self._sessions.get(cid)
+                        if session is not None and self.hub.get_state_name(cid) == "idle":
+                            try:
+                                if self.audio_mode == "browser":
+                                    audio_bytes, mime_type = await session.tts.synthesize(notice_text)
+                                    if audio_bytes:
+                                        if not session.tts.last_from_cache:
+                                            self.store.record_usage(user_id, tts_chars=len(notice_text))
+                                        await self.hub.send_event(
+                                            cid,
+                                            {
+                                                "type": "speak_audio",
+                                                "turn_id": uuid.uuid4().hex,
+                                                "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
+                                                "mime_type": mime_type,
+                                                "text": notice_text,
+                                                "emotion": "happy",
+                                            },
+                                        )
+                                elif not self._local_audio_lock.locked():
+                                    level_cb = self._make_level_callback(session)
+                                    async with self._local_audio_lock:
+                                        await self.hub.set_state(cid, "speaking", 0.0, notice_text)
+                                        await session.tts.speak(
+                                            notice_text,
+                                            stop_event=session.stop_event,
+                                            on_level=level_cb,
+                                        )
+                                        await self.hub.set_state(
+                                            cid,
+                                            "idle",
+                                            0.0,
+                                            "Di 'Hola Chuzy' o pulsa Espacio para hablar",
+                                        )
+                            except Exception:
+                                pass
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                print(f"[Timer Watcher aviso]: {exc}", flush=True)
+
     async def on_history_cleared(self, user_id: int) -> None:
         for cid in self.hub.get_user_client_ids(user_id):
             session = self._sessions.get(cid)
@@ -549,6 +628,83 @@ class AssistantOrchestrator:
             price_tts_per_1m_chars=self.settings.price_tts_per_1m_chars,
         )
 
+    async def _apply_productivity_action(
+        self,
+        user_id: int,
+        action_dict: Optional[dict[str, Any]],
+        local_action: Optional[str] = None,
+    ) -> tuple[Optional[str], bool]:
+        """Ejecuta acciones de tareas/hábitos/timers y devuelve (texto_respuesta, hubo_cambio)."""
+        if local_action == "status_timer":
+            t = self.store.get_active_timer(user_id)
+            if t is None:
+                return "No tienes ningún temporizador activo en este momento.", False
+            rem = int(t["remaining_seconds"])
+            mins, secs = divmod(rem, 60)
+            label = str(t["label"]).lower()
+            if mins > 0:
+                return f"Quedan {mins} minutos y {secs} segundos de {label}.", False
+            return f"Quedan {secs} segundos de {label}.", False
+
+        if local_action == "list_tasks":
+            pending = self.store.list_tasks(user_id, status="pending", limit=5)
+            if not pending:
+                return "No tienes tareas pendientes por ahora.", False
+            names = ", ".join(t["title"] for t in pending[:3])
+            extra = f" y {len(pending) - 3} más" if len(pending) > 3 else ""
+            return f"Tienes {len(pending)} tareas pendientes: {names}{extra}.", False
+
+        if local_action == "clear_completed_tasks":
+            removed = self.store.clear_completed_tasks(user_id)
+            if removed == 0:
+                return "No había tareas completadas para limpiar.", False
+            return f"Listo, limpié {removed} tareas completadas.", True
+
+        if local_action == "list_habits":
+            habits = self.store.list_habits(user_id)
+            if not habits:
+                return "Aún no tienes hábitos registrados.", False
+            done_cnt = sum(1 for h in habits if h["done_today"])
+            pending_h = [h["name"] for h in habits if not h["done_today"]]
+            if not pending_h:
+                return f"¡Excelente! Ya completaste tus {len(habits)} hábitos de hoy.", False
+            return (
+                f"Llevas {done_cnt} de {len(habits)} hábitos hoy. Te falta {', '.join(pending_h[:2])}.",
+                False,
+            )
+
+        if not action_dict:
+            return None, False
+
+        tipo = str(action_dict.get("tipo", "none"))
+        titulo = str(action_dict.get("titulo", "") or "").strip()
+        minutos = int(action_dict.get("minutos", 25) or 25)
+        mode = str(action_dict.get("mode", "focus") or "focus")
+
+        if tipo == "add_task" and titulo:
+            self.store.create_task(user_id, titulo)
+            return None, True
+        if tipo == "complete_task":
+            done_task = self.store.complete_task_by_query(user_id, titulo)
+            if done_task is not None:
+                return None, True
+            return None, False
+        if tipo == "add_habit" and titulo:
+            self.store.create_habit(user_id, titulo)
+            return None, True
+        if tipo == "check_habit":
+            checked = self.store.checkin_habit_by_query(user_id, titulo)
+            if checked is not None:
+                return None, True
+            return None, False
+        if tipo == "start_timer":
+            self.store.start_timer(user_id, minutos * 60, label=titulo or "Pomodoro", mode=mode)
+            return None, True
+        if tipo == "cancel_timer":
+            cancelled = self.store.cancel_active_timer(user_id)
+            return None, cancelled
+        return None, False
+
     async def process_text_turn(
         self,
         user: UserRecord,
@@ -564,13 +720,19 @@ class AssistantOrchestrator:
             if local_hit.action == "reset":
                 self.store.clear_messages(user.id)
                 llm.reset_conversation()
+            override_txt, changed = await self._apply_productivity_action(
+                user.id, local_hit.accion, local_action=local_hit.action
+            )
+            if changed:
+                await self.broadcast_productivity(user.id)
             self.store.record_usage(user.id, free_local_requests=1)
             reply = AssistantReply(
-                texto=local_hit.texto,
+                texto=override_txt or local_hit.texto,
                 emocion=local_hit.emocion,
                 prompt_tokens=0,
                 completion_tokens=0,
                 source="local_router",
+                accion=local_hit.accion,
             )
             return reply, self._usage_summary(user.id)
 
@@ -593,6 +755,11 @@ class AssistantOrchestrator:
             llm.ask(user_text, time_context=time_context),
             timeout=18.0,
         )
+        if reply.accion:
+            _, changed = await self._apply_productivity_action(user.id, reply.accion)
+            if changed:
+                await self.broadcast_productivity(user.id)
+
         self.store.add_message(user.id, "user", user_text)
         self.store.add_message(user.id, "model", reply.texto)
         self.store.record_usage(
@@ -825,6 +992,7 @@ async def async_main(open_browser: bool) -> None:
         on_profile_updated=orchestrator.on_profile_updated,
         on_history_cleared=orchestrator.on_history_cleared,
         on_device_chat=orchestrator.handle_device_chat,
+        on_productivity_changed=orchestrator.broadcast_productivity,
         google_client_id=settings.google_client_id,
         google_client_secret=settings.google_client_secret,
         public_base_url=settings.public_base_url,
@@ -855,6 +1023,7 @@ async def async_main(open_browser: bool) -> None:
     if open_browser:
         asyncio.create_task(_open_browser_when_ready(local_url))
 
+    watcher_task = asyncio.create_task(orchestrator.run_timer_watcher())
     config = uvicorn.Config(
         app,
         host=settings.host,
@@ -862,7 +1031,10 @@ async def async_main(open_browser: bool) -> None:
         log_level="warning",
     )
     server = uvicorn.Server(config)
-    await server.serve()
+    try:
+        await server.serve()
+    finally:
+        watcher_task.cancel()
 
 
 def main() -> None:

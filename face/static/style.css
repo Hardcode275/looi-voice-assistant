@@ -538,3 +538,175 @@ body {
 .danger-btn:hover {
   background: rgba(255, 70, 95, 0.24);
 }
+
+.hoy-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #00e5ff;
+  color: #001318;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.timer-badge {
+  position: fixed;
+  left: 50%;
+  bottom: 126px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 229, 255, 0.55);
+  background: rgba(0, 24, 34, 0.78);
+  color: #b8f7ff;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 16px rgba(0, 229, 255, 0.22);
+  backdrop-filter: blur(8px);
+  z-index: 9;
+}
+
+.timer-cancel-x {
+  background: transparent;
+  border: none;
+  color: rgba(190, 245, 255, 0.75);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.timer-cancel-x:hover {
+  color: #ff8ea1;
+}
+
+.hoy-card {
+  max-width: 440px;
+  max-height: 86vh;
+  overflow-y: auto;
+}
+
+.hoy-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(0, 229, 255, 0.14);
+}
+
+.hoy-sec-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(0, 229, 255, 0.9);
+  margin-bottom: 8px;
+}
+
+.pomodoro-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mini-pill-btn,
+.mini-danger-btn,
+.mini-primary-btn {
+  padding: 6px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mini-pill-btn {
+  border: 1px solid rgba(0, 229, 255, 0.35);
+  background: rgba(0, 229, 255, 0.09);
+  color: #d7faff;
+}
+
+.mini-pill-btn:hover {
+  background: rgba(0, 229, 255, 0.2);
+}
+
+.mini-danger-btn {
+  border: 1px solid rgba(255, 95, 115, 0.45);
+  background: rgba(255, 70, 95, 0.12);
+  color: #ffb5c0;
+}
+
+.mini-primary-btn {
+  border: none;
+  background: #00e5ff;
+  color: #001318;
+  min-width: 34px;
+  font-size: 15px;
+}
+
+.hoy-add-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.hoy-add-row input {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(0, 229, 255, 0.28);
+  background: rgba(0, 0, 0, 0.65);
+  color: #ffffff;
+  font-size: 13px;
+  outline: none;
+  user-select: text;
+}
+
+.hoy-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.hoy-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(0, 229, 255, 0.16);
+  background: rgba(0, 18, 26, 0.65);
+  font-size: 13px;
+  color: #e6fbff;
+}
+
+.hoy-item.done .hoy-item-title {
+  text-decoration: line-through;
+  opacity: 0.52;
+}
+
+.hoy-item-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hoy-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hoy-empty {
+  font-size: 12px;
+  color: rgba(190, 245, 255, 0.5);
+  padding: 4px 2px;
+}
