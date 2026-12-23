@@ -5,10 +5,12 @@ import asyncio
 import base64
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import json
 import os
 import socket
 import threading
 import time
+import traceback
 from typing import Any, Optional
 import uuid
 import webbrowser
@@ -1034,60 +1036,123 @@ def _print_banner(settings: Settings, orchestrator: AssistantOrchestrator) -> st
 
 
 _asgi_runtime: Optional[tuple[Settings, AssistantOrchestrator, Any]] = None
+_asgi_error: Optional[str] = None
+_asgi_ready: Optional[asyncio.Event] = None
+_asgi_init_task: Optional[asyncio.Task[None]] = None
 _asgi_watcher: Optional[asyncio.Task[None]] = None
 
 
+async def _send_raw_response(send: Any, status: int, body: bytes, content_type: str) -> None:
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", content_type.encode("ascii")),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"cache-control", b"no-store"),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+async def _init_runtime_worker() -> None:
+    global _asgi_runtime, _asgi_error, _asgi_watcher
+    try:
+        runtime = await asyncio.to_thread(_build_runtime)
+        _asgi_runtime = runtime
+        settings, orchestrator, _ = runtime
+        _print_banner(settings, orchestrator)
+        _asgi_watcher = asyncio.create_task(orchestrator.run_timer_watcher())
+    except Exception as exc:
+        _asgi_error = f"{type(exc).__name__}: {exc}"
+        print(f"[Boot ERROR] {_asgi_error}", flush=True)
+        traceback.print_exc()
+    finally:
+        if _asgi_ready is not None:
+            _asgi_ready.set()
+
+
+async def _ensure_background_init() -> None:
+    global _asgi_ready, _asgi_init_task
+    if _asgi_ready is None:
+        _asgi_ready = asyncio.Event()
+    if _asgi_init_task is None:
+        _asgi_init_task = asyncio.create_task(_init_runtime_worker())
+
+
 async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
-    """Entrypoint ASGI compatible con `uvicorn main:app --host 0.0.0.0 --port $PORT`."""
-    global _asgi_runtime, _asgi_watcher
+    """Entrypoint ASGI que abre el puerto al instante y termina de inicializar en segundo plano."""
+    global _asgi_watcher, _asgi_init_task, _asgi_runtime
     scope_type = scope.get("type")
     if scope_type == "lifespan":
         while True:
             message = await receive()
             msg_type = message.get("type")
             if msg_type == "lifespan.startup":
-                try:
-                    _asgi_runtime = _build_runtime()
-                    settings, orchestrator, _ = _asgi_runtime
-                    _print_banner(settings, orchestrator)
-                    _asgi_watcher = asyncio.create_task(orchestrator.run_timer_watcher())
-                    await send({"type": "lifespan.startup.complete"})
-                except Exception as exc:
-                    await send({"type": "lifespan.startup.failed", "message": str(exc)})
-                    return
+                await _ensure_background_init()
+                await send({"type": "lifespan.startup.complete"})
             elif msg_type == "lifespan.shutdown":
-                if _asgi_watcher is not None:
+                if _asgi_init_task is not None and not _asgi_init_task.done():
+                    _asgi_init_task.cancel()
+                if _asgi_watcher is not None and not _asgi_watcher.done():
                     _asgi_watcher.cancel()
                 if _asgi_runtime is not None:
                     _asgi_runtime[1].store.close()
                 await send({"type": "lifespan.shutdown.complete"})
                 return
+        return
+
     if _asgi_runtime is None:
-        _asgi_runtime = _build_runtime()
+        if scope_type == "http" and scope.get("path") == "/health":
+            if _asgi_error:
+                payload = json.dumps({"status": "error", "detail": _asgi_error}).encode("utf-8")
+                await _send_raw_response(send, 503, payload, "application/json")
+            else:
+                payload = json.dumps({"status": "starting"}).encode("utf-8")
+                await _send_raw_response(send, 200, payload, "application/json")
+            return
+
+        await _ensure_background_init()
+        if _asgi_ready is not None and not _asgi_ready.is_set():
+            try:
+                await asyncio.wait_for(_asgi_ready.wait(), timeout=25.0)
+            except asyncio.TimeoutError:
+                pass
+
+    if _asgi_runtime is None:
+        detail = _asgi_error or "Chuzy sigue iniciando, recarga en unos segundos."
+        if scope_type == "http":
+            payload = json.dumps({"status": "starting", "detail": detail}).encode("utf-8")
+            await _send_raw_response(send, 503, payload, "application/json")
+        elif scope_type == "websocket":
+            await send({"type": "websocket.close", "code": 1011})
+        return
+
     await _asgi_runtime[2](scope, receive, send)
 
 
 async def async_main(open_browser: bool) -> None:
-    settings, orchestrator, fastapi_app = _build_runtime()
-    local_url = _print_banner(settings, orchestrator)
+    settings = Settings.from_env()
+    print(
+        f"[Boot] Abriendo servidor HTTP/WS en {settings.host}:{settings.port} "
+        f"(RENDER={os.getenv('RENDER', '')!r})...",
+        flush=True,
+    )
 
     if open_browser:
-        asyncio.create_task(_open_browser_when_ready(local_url))
+        asyncio.create_task(_open_browser_when_ready(f"http://127.0.0.1:{settings.port}"))
 
-    watcher_task = asyncio.create_task(orchestrator.run_timer_watcher())
     log_level = (os.getenv("UVICORN_LOG_LEVEL", "info").strip().lower() or "info")
     config = uvicorn.Config(
-        fastapi_app,
+        app,
         host=settings.host,
         port=settings.port,
         log_level=log_level,
     )
     server = uvicorn.Server(config)
-    try:
-        await server.serve()
-    finally:
-        watcher_task.cancel()
-        orchestrator.store.close()
+    await server.serve()
 
 
 def main() -> None:

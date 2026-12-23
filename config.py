@@ -81,7 +81,7 @@ class Settings:
         )
 
         host = _clean_env("HOST", "0.0.0.0") or "0.0.0.0"
-        if os.getenv("RENDER", "").strip() and host.lower() in ("127.0.0.1", "localhost", "::1"):
+        if os.getenv("RENDER", "").strip() and host not in ("0.0.0.0", "::"):
             print(
                 f"[Config] En Render HOST='{host}' impediría detectar el puerto; usando '0.0.0.0'.",
                 flush=True,
