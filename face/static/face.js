@@ -14,6 +14,11 @@
   const userDot = document.getElementById("user-dot");
   const userNameLabel = document.getElementById("user-name-label");
   const wakeToggleBtn = document.getElementById("wake-toggle-btn");
+  const captionsToggleBtn = document.getElementById("captions-toggle-btn");
+  const usagePill = document.getElementById("usage-pill");
+  const captionsHud = document.getElementById("captions-hud");
+  const captionUser = document.getElementById("caption-user");
+  const captionBot = document.getElementById("caption-bot");
   const logoutBtn = document.getElementById("logout-btn");
 
   const authOverlay = document.getElementById("auth-overlay");
@@ -41,6 +46,7 @@
 
   const TOKEN_STORAGE_KEY = "chuzy_device_token";
   const USERNAME_STORAGE_KEY = "chuzy_saved_username";
+  const CAPTIONS_STORAGE_KEY = "chuzy_captions_enabled";
 
   let authMode = "login"; // login | register
   let currentUser = null;
@@ -50,6 +56,45 @@
   let thinkingWatchdogId = null;
   let authBootstrapPromise = null;
   let suppressNextClickUntil = 0;
+  let captionsEnabled = (() => {
+    try { return localStorage.getItem(CAPTIONS_STORAGE_KEY) !== "false"; } catch (_) { return true; }
+  })();
+  let currentEmotion = "neutral";
+  let emotionUntil = 0;
+
+  function applyUsageBadge(usage) {
+    if (!usagePill || !usage) return;
+    const used = Number(usage.used_today ?? 0);
+    const limit = Number(usage.limit_today ?? 50);
+    usagePill.textContent = `${used}/${limit}`;
+  }
+
+  function syncCaptionsUi() {
+    if (captionsToggleBtn) {
+      captionsToggleBtn.classList.toggle("active", captionsEnabled);
+      captionsToggleBtn.classList.toggle("off", !captionsEnabled);
+    }
+    if (!captionsHud) return;
+    const hasText = Boolean((captionUser && captionUser.textContent) || (captionBot && captionBot.textContent));
+    captionsHud.classList.toggle("hidden", !currentUser || !captionsEnabled || !hasText);
+  }
+
+  function showCaptions(userTxt, botTxt) {
+    if (captionUser) {
+      captionUser.textContent = userTxt ? `Tú: ${userTxt}` : "";
+      captionUser.classList.toggle("hidden", !userTxt);
+    }
+    if (captionBot) {
+      captionBot.textContent = botTxt || "";
+    }
+    syncCaptionsUi();
+  }
+
+  function setEmotionHint(emotion) {
+    const allowed = new Set(["happy", "neutral", "curious", "surprised", "thinking"]);
+    currentEmotion = allowed.has(emotion) ? emotion : "neutral";
+    emotionUntil = performance.now() + 4500;
+  }
 
   function getSavedToken() {
     try {
@@ -936,6 +981,7 @@
     userDot.classList.remove("hidden");
     profileOverlay.classList.add("hidden");
     authOverlay.classList.remove("hidden");
+    showCaptions("", "");
     try {
       const savedUser = localStorage.getItem(USERNAME_STORAGE_KEY) || "";
       if (savedUser && !authUsername.value) {
@@ -973,6 +1019,8 @@
     authOverlay.classList.add("hidden");
     remote.statusText = `Hola ${user.display_name || user.username}, di "Hola Chuzy" o pulsa Espacio`;
     updateHud();
+    syncCaptionsUi();
+    apiJson("/api/usage").then(applyUsageBadge).catch(() => {});
     connectWebSocket();
     syncWakeWordState();
   }
@@ -1033,6 +1081,7 @@
       try {
         const data = await apiJson("/api/auth/me");
         if (data.audio_mode) remote.audioMode = data.audio_mode;
+        if (data.usage) applyUsageBadge(data.usage);
         googleOauthEnabled = Boolean(data.google_oauth_enabled);
         if (data.authenticated && data.user) {
           if (data.session_token) {
@@ -1225,8 +1274,20 @@
     syncWakeWordState();
   });
 
+  if (captionsToggleBtn) {
+    captionsToggleBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      captionsEnabled = !captionsEnabled;
+      try {
+        localStorage.setItem(CAPTIONS_STORAGE_KEY, captionsEnabled ? "true" : "false");
+      } catch (_) {}
+      syncCaptionsUi();
+    });
+  }
+
   logoutBtn.addEventListener("click", async (event) => {
     event.stopPropagation();
+    showCaptions("", "");
     if (isRecording) stopBrowserRecording(true);
     if (isPlayingAudio || isDecodingAudio) stopBrowserPlayback(false);
     clearSavedToken();
@@ -1288,7 +1349,16 @@
           }
           return;
         }
+        if (msg.type === "turn_meta") {
+          if (msg.usage) applyUsageBadge(msg.usage);
+          if (msg.emotion) setEmotionHint(msg.emotion);
+          showCaptions(msg.user_text || "", msg.text || "");
+          return;
+        }
         if (msg.type === "speak_audio" && msg.audio_b64) {
+          if (msg.usage) applyUsageBadge(msg.usage);
+          if (msg.emotion) setEmotionHint(msg.emotion);
+          showCaptions(msg.user_text || "", msg.text || "");
           playBrowserAudio(
             msg.audio_b64,
             msg.turn_id || null,
@@ -1596,6 +1666,22 @@
       targetGlow = 0.95 + Math.sin(now * 0.002) * 0.1;
       targetCheekGlow = 0.22;
       targetTilt = Math.sin(now * 0.0009) * 0.015;
+      if (now < emotionUntil) {
+        if (currentEmotion === "happy") {
+          targetArch = 0.42;
+          targetCheekGlow = 0.62;
+          targetMouthSmile = 0.52;
+        } else if (currentEmotion === "curious") {
+          targetTilt = 0.085;
+          targetGazeX = 14;
+          targetGazeY = -8;
+          targetScaleY = 1.07;
+        } else if (currentEmotion === "surprised") {
+          targetScaleX = 1.12;
+          targetScaleY = 1.18;
+          targetMouthOpen = 0.28;
+        }
+      }
     } else if (remote.state === "listening") {
       const boost = remote.level * 0.09;
       targetScaleX = 1.08 + boost;

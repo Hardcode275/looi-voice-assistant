@@ -71,6 +71,42 @@ body {
   color: rgba(180, 244, 255, 0.75);
 }
 
+.usage-pill {
+  cursor: default;
+  font-variant-numeric: tabular-nums;
+  padding: 7px 11px;
+  font-size: 12px;
+  opacity: 0.78;
+}
+
+.captions-hud {
+  position: fixed;
+  left: 50%;
+  bottom: 76px;
+  transform: translateX(-50%);
+  width: min(560px, calc(100vw - 32px));
+  padding: 8px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(0, 229, 255, 0.22);
+  background: rgba(0, 14, 20, 0.62);
+  backdrop-filter: blur(8px);
+  text-align: center;
+  z-index: 9;
+  pointer-events: none;
+}
+
+.caption-user {
+  font-size: 12px;
+  color: rgba(180, 235, 245, 0.72);
+  margin-bottom: 3px;
+}
+
+.caption-bot {
+  font-size: 13px;
+  line-height: 1.35;
+  color: #e6fbff;
+}
+
 .wake-pill.active {
   border-color: rgba(0, 229, 255, 0.75);
   background: rgba(0, 229, 255, 0.16);

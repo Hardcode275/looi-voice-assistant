@@ -9,10 +9,9 @@ load_dotenv()
 
 
 DEFAULT_SYSTEM_INSTRUCTION = (
-    "Eres Chuzy, un asistente robótico personal amigable, claro, cercano y muy inteligente. "
-    "Responde siempre en español con un tono cálido, seguro y natural. "
-    "Tus respuestas se escucharán en voz alta, así que mantenlas breves (máximo 2 o 3 oraciones cortas). "
-    "No uses listas con viñetas, encabezados, markdown, asteriscos ni emojis."
+    "Eres Chuzy, un asistente robótico personal amigable, claro y muy inteligente. "
+    "Responde en español natural, cálido y directo en máximo 1 o 2 oraciones cortas para ser escuchadas en voz alta. "
+    "No uses listas, viñetas, markdown, asteriscos ni emojis."
 )
 
 DEFAULT_GEMINI_TTS_STYLE = (
@@ -42,10 +41,17 @@ class Settings:
     audio_mode: str = "auto"
     wake_word_enabled: bool = True
     db_path: str = "data/chuzy.db"
+    database_url: str = ""
+    max_output_tokens: int = 120
+    daily_message_limit: int = 50
+    price_input_per_1m: float = 0.075
+    price_output_per_1m: float = 0.30
+    price_tts_per_1m_chars: float = 4.00
     google_client_id: str = ""
     google_client_secret: str = ""
     public_base_url: str = ""
     session_secret: str = ""
+    device_api_key: str = ""
     system_instruction: str = DEFAULT_SYSTEM_INSTRUCTION
 
     @classmethod
@@ -85,8 +91,15 @@ class Settings:
             audio_mode=os.getenv("AUDIO_MODE", "auto").strip().lower(),
             wake_word_enabled=os.getenv("WAKE_WORD_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off"),
             db_path=(os.getenv("CHUZY_DB_PATH", "data/chuzy.db").strip() or "data/chuzy.db"),
+            database_url=os.getenv("DATABASE_URL", "").strip(),
+            max_output_tokens=max(50, int((os.getenv("MAX_OUTPUT_TOKENS", "120").strip() or "120"))),
+            daily_message_limit=max(1, int((os.getenv("DAILY_MESSAGE_LIMIT", "50").strip() or "50"))),
+            price_input_per_1m=max(0.0, float((os.getenv("PRICE_INPUT_PER_1M", "0.075").strip() or "0.075"))),
+            price_output_per_1m=max(0.0, float((os.getenv("PRICE_OUTPUT_PER_1M", "0.30").strip() or "0.30"))),
+            price_tts_per_1m_chars=max(0.0, float((os.getenv("PRICE_TTS_PER_1M_CHARS", "4.00").strip() or "4.00"))),
             google_client_id=google_client_id,
             google_client_secret=google_client_secret,
             public_base_url=os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/"),
             session_secret=derived_secret,
+            device_api_key=os.getenv("DEVICE_API_KEY", "").strip(),
         )

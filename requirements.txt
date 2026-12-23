@@ -9,3 +9,4 @@ SpeechRecognition==3.18.0
 edge-tts==7.4.2
 python-dotenv==1.2.4
 requests==2.34.2
+psycopg[binary]==3.3.10

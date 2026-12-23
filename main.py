@@ -19,7 +19,7 @@ from audio import SpeechRecognizer, TextToSpeechPlayer, is_local_audio_available
 from audio.stt import matches_wake_word
 from config import Settings
 from face import FaceHub, create_app
-from llm import GeminiAssistant
+from llm import AssistantReply, GeminiAssistant, try_local_route
 from storage import UserRecord, UserStore
 
 
@@ -48,11 +48,11 @@ _SPANISH_MONTHS = (
 )
 
 
-def _format_user_time(
+def _resolve_user_datetime(
     tz_name: str = "",
     utc_offset_minutes: Optional[int] = None,
-) -> str:
-    """Devuelve fecha y hora legible en la zona horaria real del usuario."""
+) -> tuple[datetime, str]:
+    """Devuelve datetime en la zona horaria del usuario y etiqueta legible."""
     now_local: Optional[datetime] = None
     tz_label = tz_name.strip()
 
@@ -76,6 +76,15 @@ def _format_user_time(
         if not tz_label:
             tz_label = now_local.tzname() or "hora local"
 
+    return now_local, tz_label
+
+
+def _format_user_time(
+    tz_name: str = "",
+    utc_offset_minutes: Optional[int] = None,
+) -> str:
+    """Devuelve fecha y hora legible en la zona horaria real del usuario."""
+    now_local, tz_label = _resolve_user_datetime(tz_name, utc_offset_minutes)
     day_name = _SPANISH_DAYS[now_local.weekday()]
     month_name = _SPANISH_MONTHS[now_local.month - 1]
     hour_12 = now_local.hour % 12 or 12
@@ -129,6 +138,7 @@ class AssistantOrchestrator:
             db_path=settings.db_path,
             default_voice=settings.gemini_tts_voice,
             session_secret=settings.session_secret,
+            database_url=settings.database_url,
         )
         self.hub = FaceHub(audio_mode=self.audio_mode)
         self.stt = SpeechRecognizer(
@@ -139,20 +149,25 @@ class AssistantOrchestrator:
             max_record_seconds=settings.max_record_seconds,
         )
         self._sessions: dict[str, ClientVoiceSession] = {}
+        self._device_llms: dict[int, GeminiAssistant] = {}
         self._local_audio_lock = asyncio.Lock()
+
+    def _create_user_llm(self, user: UserRecord, history: list[dict[str, str]]) -> GeminiAssistant:
+        return GeminiAssistant(
+            api_key=self.settings.gemini_api_key,
+            model=self.settings.gemini_model,
+            system_instruction=self.settings.system_instruction,
+            display_name=user.display_name,
+            custom_notes=user.custom_notes,
+            initial_messages=history,
+            max_output_tokens=self.settings.max_output_tokens,
+        )
 
     def _get_or_create_session(self, user: UserRecord, client_id: str) -> ClientVoiceSession:
         session = self._sessions.get(client_id)
         if session is None or session.user.id != user.id:
             history = self.store.get_recent_messages(user.id, limit=24)
-            llm = GeminiAssistant(
-                api_key=self.settings.gemini_api_key,
-                model=self.settings.gemini_model,
-                system_instruction=self.settings.system_instruction,
-                display_name=user.display_name,
-                custom_notes=user.custom_notes,
-                initial_messages=history,
-            )
+            llm = self._create_user_llm(user, history)
             tts = TextToSpeechPlayer(
                 voice=self.settings.tts_voice,
                 provider=self.settings.tts_provider,
@@ -450,6 +465,8 @@ class AssistantOrchestrator:
             try:
                 if self.audio_mode == "browser":
                     audio_bytes, mime_type = await session.tts.synthesize(greeting)
+                    if not session.tts.last_from_cache and audio_bytes:
+                        self.store.record_usage(user.id, tts_chars=len(greeting))
                     if audio_bytes:
                         await self.hub.set_state(cid, "speaking", 0.0, greeting)
                         await self.hub.send_event(
@@ -460,6 +477,7 @@ class AssistantOrchestrator:
                                 "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
                                 "mime_type": mime_type,
                                 "text": greeting,
+                                "emotion": "happy",
                                 "is_greeting": True,
                             },
                         )
@@ -473,6 +491,8 @@ class AssistantOrchestrator:
                             stop_event=session.stop_event,
                             on_level=level_cb,
                         )
+                        if not session.tts.last_from_cache and greeting:
+                            self.store.record_usage(user.id, tts_chars=len(greeting))
                         await self.hub.set_state(
                             cid,
                             "idle",
@@ -520,6 +540,96 @@ class AssistantOrchestrator:
         except Exception:
             pass
 
+    def _usage_summary(self, user_id: int) -> dict[str, Any]:
+        return self.store.get_usage_summary(
+            user_id=user_id,
+            daily_limit=self.settings.daily_message_limit,
+            price_input_per_1m=self.settings.price_input_per_1m,
+            price_output_per_1m=self.settings.price_output_per_1m,
+            price_tts_per_1m_chars=self.settings.price_tts_per_1m_chars,
+        )
+
+    async def process_text_turn(
+        self,
+        user: UserRecord,
+        llm: GeminiAssistant,
+        user_text: str,
+        tz_name: str = "",
+        utc_offset_minutes: Optional[int] = None,
+    ) -> tuple[AssistantReply, dict[str, Any]]:
+        """Ejecuta enrutador local sin costo -> límite diario -> Gemini LLM y registra uso."""
+        now_dt, _ = _resolve_user_datetime(tz_name, utc_offset_minutes)
+        local_hit = try_local_route(user_text, now_local=now_dt, display_name=user.display_name)
+        if local_hit is not None:
+            if local_hit.action == "reset":
+                self.store.clear_messages(user.id)
+                llm.reset_conversation()
+            self.store.record_usage(user.id, free_local_requests=1)
+            reply = AssistantReply(
+                texto=local_hit.texto,
+                emocion=local_hit.emocion,
+                prompt_tokens=0,
+                completion_tokens=0,
+                source="local_router",
+            )
+            return reply, self._usage_summary(user.id)
+
+        used_today = self.store.get_today_llm_count(user.id)
+        if used_today >= self.settings.daily_message_limit:
+            reply = AssistantReply(
+                texto=(
+                    f"Has alcanzado tu límite diario de {self.settings.daily_message_limit} consultas. "
+                    "Podrás seguir hablando conmigo mañana."
+                ),
+                emocion="neutral",
+                prompt_tokens=0,
+                completion_tokens=0,
+                source="limit_reached",
+            )
+            return reply, self._usage_summary(user.id)
+
+        time_context = _format_user_time(tz_name, utc_offset_minutes)
+        reply = await asyncio.wait_for(
+            llm.ask(user_text, time_context=time_context),
+            timeout=18.0,
+        )
+        self.store.add_message(user.id, "user", user_text)
+        self.store.add_message(user.id, "model", reply.texto)
+        self.store.record_usage(
+            user.id,
+            llm_requests=1,
+            prompt_tokens=reply.prompt_tokens,
+            completion_tokens=reply.completion_tokens,
+        )
+        return reply, self._usage_summary(user.id)
+
+    async def handle_device_chat(
+        self,
+        user: UserRecord,
+        texto: str,
+        tz_name: str = "",
+        utc_offset_minutes: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Endpoint REST liviano para hardware IoT (ESP32-S3 / Raspberry Pi)."""
+        llm = self._device_llms.get(user.id)
+        if llm is None:
+            history = self.store.get_recent_messages(user.id, limit=16)
+            llm = self._create_user_llm(user, history)
+            self._device_llms[user.id] = llm
+        else:
+            llm.update_user_context(user.display_name, user.custom_notes)
+
+        reply, usage = await self.process_text_turn(user, llm, texto, tz_name, utc_offset_minutes)
+        return {
+            "texto": reply.texto,
+            "emocion": reply.emocion,
+            "source": "llm" if reply.source == "llm" else "local_router",
+            "usage": {
+                "used_today": usage["used_today"],
+                "limit_today": usage["limit_today"],
+            },
+        }
+
     async def _run_browser_voice_turn(
         self,
         session: ClientVoiceSession,
@@ -550,21 +660,23 @@ class AssistantOrchestrator:
             print(f"\n[{user.username}]: {user_text}", flush=True)
             await self.hub.set_state(cid, "thinking", 0.0, "Pensando...")
 
-            time_context = _format_user_time(tz_name, utc_offset_minutes)
-            reply = await asyncio.wait_for(
-                session.llm.ask(user_text, time_context=time_context),
-                timeout=18.0,
+            reply_obj, usage = await self.process_text_turn(
+                user, session.llm, user_text, tz_name, utc_offset_minutes
             )
-            print(f"[Chuzy -> {user.username}]: {reply}", flush=True)
-
-            self.store.add_message(user.id, "user", user_text)
-            self.store.add_message(user.id, "model", reply)
+            print(
+                f"[Chuzy ({reply_obj.source}/{reply_obj.emocion}) -> {user.username}]: {reply_obj.texto}",
+                flush=True,
+            )
 
             await self.hub.set_state(cid, "thinking", 0.0, "Generando voz...")
             audio_bytes, mime_type = await asyncio.wait_for(
-                session.tts.synthesize(reply),
+                session.tts.synthesize(reply_obj.texto),
                 timeout=28.0,
             )
+            if not session.tts.last_from_cache and audio_bytes:
+                self.store.record_usage(user.id, tts_chars=len(reply_obj.texto))
+                usage = self._usage_summary(user.id)
+
             if not audio_bytes:
                 await self.hub.set_state(
                     cid,
@@ -586,7 +698,14 @@ class AssistantOrchestrator:
                     "turn_id": uuid.uuid4().hex,
                     "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
                     "mime_type": mime_type,
-                    "text": reply,
+                    "text": reply_obj.texto,
+                    "user_text": user_text,
+                    "emotion": reply_obj.emocion,
+                    "source": reply_obj.source,
+                    "usage": {
+                        "used_today": usage["used_today"],
+                        "limit_today": usage["limit_today"],
+                    },
                 },
             )
         except asyncio.TimeoutError:
@@ -642,19 +761,35 @@ class AssistantOrchestrator:
                 print(f"\n[{user.username}]: {user_text}")
                 await self.hub.set_state(cid, "thinking", 0.0, "Pensando...")
 
-                reply = await session.llm.ask(user_text, time_context=_format_user_time())
-                print(f"[Chuzy -> {user.username}]: {reply}")
+                reply_obj, usage = await self.process_text_turn(user, session.llm, user_text)
+                print(
+                    f"[Chuzy ({reply_obj.source}/{reply_obj.emocion}) -> {user.username}]: {reply_obj.texto}"
+                )
 
-                self.store.add_message(user.id, "user", user_text)
-                self.store.add_message(user.id, "model", reply)
+                await self.hub.send_event(
+                    cid,
+                    {
+                        "type": "turn_meta",
+                        "user_text": user_text,
+                        "text": reply_obj.texto,
+                        "emotion": reply_obj.emocion,
+                        "source": reply_obj.source,
+                        "usage": {
+                            "used_today": usage["used_today"],
+                            "limit_today": usage["limit_today"],
+                        },
+                    },
+                )
 
                 session.stop_event.clear()
                 await self.hub.set_state(cid, "speaking", 0.0, "Hablando...")
                 await session.tts.speak(
-                    reply,
+                    reply_obj.texto,
                     stop_event=session.stop_event,
                     on_level=level_cb,
                 )
+                if not session.tts.last_from_cache and reply_obj.texto:
+                    self.store.record_usage(user.id, tts_chars=len(reply_obj.texto))
 
                 await self.hub.set_state(
                     cid,
@@ -689,19 +824,29 @@ async def async_main(open_browser: bool) -> None:
         on_client_disconnected=orchestrator.on_client_disconnected,
         on_profile_updated=orchestrator.on_profile_updated,
         on_history_cleared=orchestrator.on_history_cleared,
+        on_device_chat=orchestrator.handle_device_chat,
         google_client_id=settings.google_client_id,
         google_client_secret=settings.google_client_secret,
         public_base_url=settings.public_base_url,
         session_secret=settings.session_secret,
+        device_api_key=settings.device_api_key,
+        usage_config={
+            "daily_limit": settings.daily_message_limit,
+            "price_input_per_1m": settings.price_input_per_1m,
+            "price_output_per_1m": settings.price_output_per_1m,
+            "price_tts_per_1m_chars": settings.price_tts_per_1m_chars,
+        },
     )
 
     local_url = f"http://127.0.0.1:{settings.port}"
     lan_url = f"http://{_get_local_ip()}:{settings.port}"
+    db_desc = "PostgreSQL (Neon)" if orchestrator.store.backend == "postgres" else settings.db_path
 
     print("=" * 56)
     print("  Chuzy — Asistente de Voz LOOI con Gemini")
     print(f"  Modo de audio   : {orchestrator.audio_mode}")
-    print(f"  Base de datos   : {settings.db_path}")
+    print(f"  Base de datos   : {db_desc}")
+    print(f"  Límite diario   : {settings.daily_message_limit} msg/día | {settings.max_output_tokens} tok")
     print(f"  PC (Windows 11) : {local_url}")
     print(f"  Red local/Móvil : {lan_url}")
     print("  Atajos          : [Espacio] Hablar | [F] Pantalla completa")

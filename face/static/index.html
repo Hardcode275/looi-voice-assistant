@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=12" />
+  <link rel="stylesheet" href="/static/style.css?v=13" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -20,6 +20,10 @@
       <button id="wake-toggle-btn" class="user-pill wake-pill" type="button" title="Escucha manos libres diciendo 'Chuzy' o 'Hola Chuzy'">
         🎙 "Chuzy" / "Hola Chuzy"
       </button>
+      <button id="captions-toggle-btn" class="user-pill wake-pill" type="button" title="Mostrar u ocultar subtítulos">
+        💬 Subtítulos
+      </button>
+      <span id="usage-pill" class="user-pill usage-pill" title="Consultas usadas hoy frente al límite diario">0/50</span>
       <button id="logout-btn" class="user-pill logout-pill" type="button" title="Cerrar sesión">
         Salir
       </button>
@@ -28,6 +32,11 @@
     <button id="fullscreen-btn" class="corner-btn" title="Pantalla completa (F)" aria-label="Pantalla completa">
       ⛶
     </button>
+
+    <div id="captions-hud" class="captions-hud hidden" aria-live="polite">
+      <p id="caption-user" class="caption-user hidden"></p>
+      <p id="caption-bot" class="caption-bot"></p>
+    </div>
 
     <div id="hud">
       <button id="talk-btn" class="talk-pill" type="button">
@@ -135,6 +144,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=12"></script>
+  <script src="/static/face.js?v=13"></script>
 </body>
 </html>

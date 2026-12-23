@@ -44,6 +44,13 @@ class ProfileUpdateRequest(BaseModel):
     custom_notes: str = ""
 
 
+class ChatApiRequest(BaseModel):
+    texto: str
+    device_id: str = ""
+    timezone: str = ""
+    utc_offset_minutes: Optional[int] = None
+
+
 class _AuthRateLimiter:
     """Limita intentos fallidos/repetidos de autenticación por IP en ventana móvil."""
 
@@ -306,18 +313,28 @@ def create_app(
     on_client_disconnected: Callable[[str], Awaitable[None]],
     on_profile_updated: Callable[[UserRecord], Awaitable[None]],
     on_history_cleared: Callable[[int], Awaitable[None]],
+    on_device_chat: Optional[
+        Callable[[UserRecord, str, str, Optional[int]], Awaitable[dict[str, Any]]]
+    ] = None,
     google_client_id: str = "",
     google_client_secret: str = "",
     public_base_url: str = "",
     session_secret: str = "",
+    device_api_key: str = "",
+    usage_config: Optional[dict[str, Any]] = None,
 ) -> FastAPI:
-    """Crea la aplicación FastAPI con Google OAuth, perfiles, CSRF/Origin y WebSocket aislado."""
+    """Crea la aplicación FastAPI con Google OAuth, perfiles, métricas de uso, /api/chat y /ws."""
     app = FastAPI(title="Chuzy Voice Assistant")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     google_enabled = bool(google_client_id and google_client_secret)
     oauth_hmac_secret = session_secret or secrets.token_urlsafe(32)
     rate_limiter = _AuthRateLimiter(max_attempts=15, window_seconds=300)
+    u_cfg = usage_config or {}
+    daily_limit = int(u_cfg.get("daily_limit", 50))
+    price_in = float(u_cfg.get("price_input_per_1m", 0.075))
+    price_out = float(u_cfg.get("price_output_per_1m", 0.30))
+    price_tts = float(u_cfg.get("price_tts_per_1m_chars", 4.00))
 
     @app.middleware("http")
     async def disable_static_cache(request: Request, call_next):
@@ -325,6 +342,7 @@ def create_app(
         if request.url.path == "/" or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
             response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
         return response
 
     def get_current_user(request: Request) -> Optional[UserRecord]:
@@ -341,7 +359,14 @@ def create_app(
 
     @app.get("/")
     async def index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(
+            STATIC_DIR / "index.html",
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -351,13 +376,22 @@ def create_app(
     async def auth_me(request: Request, response: Response) -> dict[str, Any]:
         token = _extract_session_token(request)
         user = store.get_user_by_session(token) if token else None
+        usage_data = None
         if user is not None and token:
             # Renueva cookie de forma deslizante para mantener la sesión viva en el dispositivo
             _set_session_cookie(response, token, request, persistent=True, public_base_url=public_base_url)
+            usage_data = store.get_usage_summary(
+                user.id,
+                daily_limit=daily_limit,
+                price_input_per_1m=price_in,
+                price_output_per_1m=price_out,
+                price_tts_per_1m_chars=price_tts,
+            )
         return {
             "authenticated": user is not None,
             "user": user.to_public_dict() if user is not None else None,
             "session_token": token if (user is not None and token) else "",
+            "usage": usage_data,
             "allowed_voices": list(ALLOWED_VOICES),
             "audio_mode": hub.audio_mode,
             "google_oauth_enabled": google_enabled,
@@ -598,6 +632,45 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
         store.clear_messages(user.id)
         await on_history_cleared(user.id)
         return {"ok": True}
+
+    @app.get("/api/usage")
+    async def get_usage(request: Request) -> dict[str, Any]:
+        user = require_user(request)
+        return store.get_usage_summary(
+            user.id,
+            daily_limit=daily_limit,
+            price_input_per_1m=price_in,
+            price_output_per_1m=price_out,
+            price_tts_per_1m_chars=price_tts,
+        )
+
+    @app.post("/api/chat")
+    async def device_chat(body: ChatApiRequest, request: Request) -> dict[str, Any]:
+        if not _is_valid_origin(request, public_base_url):
+            raise HTTPException(status_code=403, detail="Origen no autorizado.")
+
+        user = get_current_user(request)
+        if user is None:
+            # Permite llave dedicada para hardware IoT (ESP32-S3 / Raspberry Pi) sin cookies
+            x_key = request.headers.get("x-device-key", "").strip()
+            bearer = _extract_session_token(request)
+            presented = x_key or bearer
+            if device_api_key and presented and hmac.compare_digest(presented, device_api_key):
+                user = store.get_or_create_device_user(body.device_id or "esp32")
+
+        if user is None:
+            raise HTTPException(status_code=401, detail="No autorizado.")
+        if not body.texto.strip():
+            raise HTTPException(status_code=400, detail="El campo 'texto' no puede estar vacío.")
+        if on_device_chat is None:
+            raise HTTPException(status_code=503, detail="Servicio de chat no disponible.")
+
+        return await on_device_chat(
+            user,
+            body.texto.strip(),
+            body.timezone.strip(),
+            body.utc_offset_minutes,
+        )
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:

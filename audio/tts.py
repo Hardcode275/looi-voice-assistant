@@ -1,6 +1,7 @@
 """Síntesis de voz consistente con Gemini TTS (voz fija por usuario) y lip-sync RMS."""
 
 import asyncio
+from collections import OrderedDict
 import io
 import re
 import threading
@@ -42,6 +43,11 @@ class TextToSpeechPlayer:
         "Nova": "es-MX-DaliaNeural",
     }
 
+    _CACHE_MAX_ITEMS = 64
+    _CACHE_MAX_TEXT_LEN = 140
+    _shared_audio_cache: "OrderedDict[tuple[str, str], tuple[bytes, str]]" = OrderedDict()
+    _cache_lock = threading.Lock()
+
     def __init__(
         self,
         voice: str = "es-MX-JorgeNeural",
@@ -60,6 +66,7 @@ class TextToSpeechPlayer:
         self.gemini_tts_style = gemini_tts_style
         self.allow_edge_fallback = allow_edge_fallback
         self.last_notice = ""
+        self.last_from_cache = False
         self._quota_fallback_until = 0.0
         self._genai_client = (
             genai.Client(
@@ -180,13 +187,44 @@ class TextToSpeechPlayer:
                 audio_buffer.extend(chunk["data"])
         return bytes(audio_buffer)
 
+    @staticmethod
+    def _cache_key(voice_name: str, text: str) -> tuple[str, str]:
+        normalized = re.sub(r"\s+", " ", text.strip().lower())
+        return (voice_name, normalized)
+
+    def _get_cached_audio(self, voice_name: str, text: str) -> Optional[tuple[bytes, str]]:
+        if len(text.strip()) > self._CACHE_MAX_TEXT_LEN:
+            return None
+        key = self._cache_key(voice_name, text)
+        with self._cache_lock:
+            item = self._shared_audio_cache.get(key)
+            if item is not None:
+                self._shared_audio_cache.move_to_end(key)
+            return item
+
+    def _put_cached_audio(self, voice_name: str, text: str, audio_bytes: bytes, mime_type: str) -> None:
+        if not audio_bytes or len(text.strip()) > self._CACHE_MAX_TEXT_LEN:
+            return
+        key = self._cache_key(voice_name, text)
+        with self._cache_lock:
+            self._shared_audio_cache[key] = (audio_bytes, mime_type)
+            self._shared_audio_cache.move_to_end(key)
+            while len(self._shared_audio_cache) > self._CACHE_MAX_ITEMS:
+                self._shared_audio_cache.popitem(last=False)
+
     async def synthesize(self, text: str) -> tuple[bytes, str]:
-        """Sintetiza el texto manteniendo el mismo modelo y voz de Gemini TTS."""
+        """Sintetiza el texto manteniendo el mismo modelo, caché en memoria y voz fija."""
         self.last_notice = ""
+        self.last_from_cache = False
         if not text.strip():
             return b"", "audio/wav"
 
         voice_name = (self.gemini_tts_voice or "Orus").strip() or "Orus"
+
+        cached = self._get_cached_audio(voice_name, text)
+        if cached is not None:
+            self.last_from_cache = True
+            return cached
 
         # Si toda la cuota gratuita de Gemini TTS se agotó recientemente, evita alternar voces cada turno
         if self.allow_edge_fallback and time.monotonic() < self._quota_fallback_until:
@@ -285,6 +323,7 @@ class TextToSpeechPlayer:
             audio_bytes = self._pcm_to_wav_bytes(audio_bytes, sample_rate)
             mime_type = "audio/wav"
 
+        self._put_cached_audio(voice_name, text, audio_bytes, mime_type)
         return audio_bytes, mime_type
 
     async def speak(
