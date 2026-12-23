@@ -5,6 +5,7 @@ import asyncio
 import base64
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import os
 import socket
 import threading
 import time
@@ -981,10 +982,13 @@ async def _open_browser_when_ready(url: str) -> None:
     webbrowser.open(url)
 
 
-async def async_main(open_browser: bool) -> None:
+def _build_runtime():
+    """Construye la configuración, orquestador y app FastAPI."""
+    t0 = time.monotonic()
+    print("[Boot] Cargando configuración y conectando almacenamiento...", flush=True)
     settings = Settings.from_env()
     orchestrator = AssistantOrchestrator(settings)
-    app = create_app(
+    fastapi_app = create_app(
         hub=orchestrator.hub,
         store=orchestrator.store,
         on_action=orchestrator.handle_action,
@@ -1005,36 +1009,85 @@ async def async_main(open_browser: bool) -> None:
             "price_tts_per_1m_chars": settings.price_tts_per_1m_chars,
         },
     )
+    elapsed = time.monotonic() - t0
+    db_desc = "PostgreSQL (Neon)" if orchestrator.store.backend == "postgres" else settings.db_path
+    print(f"[Boot] Runtime inicializado en {elapsed:.2f}s (DB: {db_desc})", flush=True)
+    return settings, orchestrator, fastapi_app
 
+
+def _print_banner(settings: Settings, orchestrator: AssistantOrchestrator) -> str:
     local_url = f"http://127.0.0.1:{settings.port}"
     lan_url = f"http://{_get_local_ip()}:{settings.port}"
     db_desc = "PostgreSQL (Neon)" if orchestrator.store.backend == "postgres" else settings.db_path
 
-    print("=" * 56)
-    print("  Chuzy — Asistente de Voz LOOI con Gemini")
-    print(f"  Modo de audio   : {orchestrator.audio_mode}")
-    print(f"  Base de datos   : {db_desc}")
-    print(f"  Límite diario   : {settings.daily_message_limit} msg/día | {settings.max_output_tokens} tok")
-    print(f"  PC (Windows 11) : {local_url}")
-    print(f"  Red local/Móvil : {lan_url}")
-    print("  Atajos          : [Espacio] Hablar | [F] Pantalla completa")
-    print("=" * 56)
+    print("=" * 56, flush=True)
+    print("  Chuzy — Asistente de Voz LOOI con Gemini", flush=True)
+    print(f"  Modo de audio   : {orchestrator.audio_mode}", flush=True)
+    print(f"  Base de datos   : {db_desc}", flush=True)
+    print(f"  Límite diario   : {settings.daily_message_limit} msg/día | {settings.max_output_tokens} tok", flush=True)
+    print(f"  Bind HTTP/WS    : {settings.host}:{settings.port}", flush=True)
+    print(f"  PC (Windows 11) : {local_url}", flush=True)
+    print(f"  Red local/Móvil : {lan_url}", flush=True)
+    print("  Atajos          : [Espacio] Hablar | [F] Pantalla completa", flush=True)
+    print("=" * 56, flush=True)
+    return local_url
+
+
+_asgi_runtime: Optional[tuple[Settings, AssistantOrchestrator, Any]] = None
+_asgi_watcher: Optional[asyncio.Task[None]] = None
+
+
+async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+    """Entrypoint ASGI compatible con `uvicorn main:app --host 0.0.0.0 --port $PORT`."""
+    global _asgi_runtime, _asgi_watcher
+    scope_type = scope.get("type")
+    if scope_type == "lifespan":
+        while True:
+            message = await receive()
+            msg_type = message.get("type")
+            if msg_type == "lifespan.startup":
+                try:
+                    _asgi_runtime = _build_runtime()
+                    settings, orchestrator, _ = _asgi_runtime
+                    _print_banner(settings, orchestrator)
+                    _asgi_watcher = asyncio.create_task(orchestrator.run_timer_watcher())
+                    await send({"type": "lifespan.startup.complete"})
+                except Exception as exc:
+                    await send({"type": "lifespan.startup.failed", "message": str(exc)})
+                    return
+            elif msg_type == "lifespan.shutdown":
+                if _asgi_watcher is not None:
+                    _asgi_watcher.cancel()
+                if _asgi_runtime is not None:
+                    _asgi_runtime[1].store.close()
+                await send({"type": "lifespan.shutdown.complete"})
+                return
+    if _asgi_runtime is None:
+        _asgi_runtime = _build_runtime()
+    await _asgi_runtime[2](scope, receive, send)
+
+
+async def async_main(open_browser: bool) -> None:
+    settings, orchestrator, fastapi_app = _build_runtime()
+    local_url = _print_banner(settings, orchestrator)
 
     if open_browser:
         asyncio.create_task(_open_browser_when_ready(local_url))
 
     watcher_task = asyncio.create_task(orchestrator.run_timer_watcher())
+    log_level = (os.getenv("UVICORN_LOG_LEVEL", "info").strip().lower() or "info")
     config = uvicorn.Config(
-        app,
+        fastapi_app,
         host=settings.host,
         port=settings.port,
-        log_level="warning",
+        log_level=log_level,
     )
     server = uvicorn.Server(config)
     try:
         await server.serve()
     finally:
         watcher_task.cancel()
+        orchestrator.store.close()
 
 
 def main() -> None:

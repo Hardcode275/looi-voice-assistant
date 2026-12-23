@@ -130,7 +130,7 @@ class UserStore:
         return psycopg.connect(
             self.database_url,
             row_factory=dict_row,
-            connect_timeout=10,
+            connect_timeout=8,
             autocommit=False,
         )
 
@@ -313,8 +313,28 @@ class UserStore:
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'local';",
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL;",
                 )
-                for stmt in stmts:
-                    self._exec(stmt, commit=True)
+                ddl_script = "\n".join(stmts)
+                for attempt in range(2):
+                    try:
+                        self._ensure_pg_conn()
+                        with self._conn.cursor() as cur:
+                            try:
+                                cur.execute(ddl_script)
+                            except Exception:
+                                self._conn.rollback()
+                                for stmt in stmts:
+                                    cur.execute(stmt)
+                        self._conn.commit()
+                        break
+                    except Exception:
+                        if attempt == 0:
+                            try:
+                                self._conn.rollback()
+                            except Exception:
+                                pass
+                            self._conn = self._connect_postgres()
+                            continue
+                        raise
             else:
                 self._conn.execute("PRAGMA foreign_keys = ON;")
                 self._conn.execute("PRAGMA journal_mode = WAL;")
