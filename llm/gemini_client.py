@@ -154,14 +154,14 @@ def try_local_route(
         r"(?:chuzy\s+|oye\s+|hey\s+)?(?:que hora es|que horas son|dime la hora|me dices la hora|tienes la hora|cual es la hora|hora actual)(?:\s+por favor)?",
         q,
     ):
-        return LocalRouteResult(texto=_format_spoken_time(ref_now), emocion="neutral")
+        return LocalRouteResult(texto=_format_spoken_time(ref_now), emocion="confident")
 
     # Fecha / día actual local
     if re.fullmatch(
         r"(?:chuzy\s+|oye\s+|hey\s+)?(?:que fecha es|que fecha es hoy|cual es la fecha|cual es la fecha de hoy|que dia es|que dia es hoy|a que estamos hoy|en que dia estamos|fecha actual)(?:\s+por favor)?",
         q,
     ):
-        return LocalRouteResult(texto=_format_spoken_date(ref_now), emocion="neutral")
+        return LocalRouteResult(texto=_format_spoken_date(ref_now), emocion="curious")
 
     # Saludos cortos simples
     if q in (
@@ -185,7 +185,7 @@ def try_local_route(
             saludo = "¡Buenas noches!"
         else:
             saludo = f"¡Hola{', ' + first_name if first_name and q == 'hola' else ''}!"
-        return LocalRouteResult(texto=f"{saludo} ¿En qué te ayudo?", emocion="happy")
+        return LocalRouteResult(texto=f"{saludo} ¿En qué te ayudo?", emocion="laugh")
 
     # Agradecimientos
     if q in (
@@ -197,7 +197,7 @@ def try_local_route(
     ):
         return LocalRouteResult(
             texto="Con mucho gusto. Aquí sigo por si necesitas algo más.",
-            emocion="happy",
+            emocion="shy",
         )
 
     # Despedidas
@@ -213,7 +213,7 @@ def try_local_route(
     ):
         return LocalRouteResult(
             texto="¡Hasta luego! Aquí estaré cuando me necesites.",
-            emocion="happy",
+            emocion="sad",
         )
 
     # Pomodoro / Temporizador (0 tokens)
@@ -232,7 +232,7 @@ def try_local_route(
         mode = "break" if is_break else ("focus" if label == "Enfoque" else "timer")
         return LocalRouteResult(
             texto=f"Listo, inicié {label.lower()} de {mins} minutos.",
-            emocion="happy",
+            emocion="happy" if is_break else "confident",
             action="start_timer",
             accion={"tipo": "start_timer", "titulo": label, "mode": mode, "minutos": mins},
         )
@@ -246,7 +246,7 @@ def try_local_route(
         "como va el pomodoro",
         "como va el temporizador",
     ):
-        return LocalRouteResult(texto="", emocion="neutral", action="status_timer")
+        return LocalRouteResult(texto="", emocion="curious", action="status_timer")
 
     if q in (
         "cancela el temporizador",
@@ -258,7 +258,7 @@ def try_local_route(
     ):
         return LocalRouteResult(
             texto="Temporizador cancelado.",
-            emocion="neutral",
+            emocion="oops",
             action="cancel_timer",
             accion={"tipo": "cancel_timer"},
         )
@@ -355,6 +355,36 @@ def _parse_structured_reply(raw_text: str) -> tuple[str, str, Optional[dict[str,
     return _clean_for_speech(candidate), "neutral", None
 
 
+def _infer_natural_emotion(user_text: str, reply_text: str, model_emotion: str) -> str:
+    """Refuerza la expresividad natural cuando Gemini devuelve neutro/genérico."""
+    if model_emotion not in ("neutral", "happy"):
+        return model_emotion
+
+    u = _normalize_query(user_text)
+    r = _normalize_query(reply_text)
+    combined = f"{u} {r}"
+
+    if any(w in combined for w in ("jajaja", "hehe", "jiji", "chiste", "gracioso", "divertido", "genial", "excelente", "felicidades")):
+        return "laugh"
+    if any(w in combined for w in ("ups", "perdon", "disculpa", "lo siento", "error", "olvide", "vaya")):
+        return "oops"
+    if any(w in combined for w in ("guapo", "inteligente", "eres el mejor", "te quiero", "lindo", "gracias", "halago", "apena")):
+        return "shy"
+    if any(w in combined for w in ("increible", "en serio", "no puede ser", "asombroso", "wow", "impactante", "cuidado")):
+        return "shock" if "no puede ser" in combined or "wow" in combined else "surprised"
+    if any(w in combined for w in ("triste", "mal dia", "lamento", "que pena", "duro", "extrano", "solo")):
+        return "sad"
+    if any(w in combined for w in ("enoj", "molest", "odio", "terrible", "injusto", "harto")):
+        return "angry"
+    if any(w in combined for w in ("secreto", "entre nos", "truco", "guiño", "picaro", "complice")):
+        return "complicit"
+    if "?" in reply_text or any(w in combined for w in ("interesante", "depende", "por que", "como funciona", "sabias que")):
+        return "curious"
+    if any(w in combined for w in ("claro", "por supuesto", "seguro", "anotado", "listo", "lograr", "animo")):
+        return "confident"
+    return model_emotion
+
+
 def _extract_token_counts(response: Any, prompt: str, raw_text: str) -> tuple[int, int]:
     meta = getattr(response, "usage_metadata", None)
     prompt_tok = int(getattr(meta, "prompt_token_count", 0) or 0) if meta else 0
@@ -442,6 +472,11 @@ class GeminiAssistant:
             blocks.append(extra_context)
         if json_mode:
             blocks.append(
+                "Elige siempre una 'emocion' viva, variada y acorde al diálogo real (evita repetir 'neutral'): "
+                "usa 'laugh' al reír o celebrar, 'happy' si estás alegre, 'confident' si afirmas o animas, "
+                "'curious' si explicas o preguntas, 'complicit' si haces un comentario cómplice/ingenioso, "
+                "'surprised' o 'shock' ante algo impactante, 'oops' o 'shy' si te disculpas o recibes un halago, "
+                "'sad' ante algo triste y 'angry' si finges enfado juguetón.\n"
                 'Responde ÚNICAMENTE con un objeto JSON válido sin markdown: '
                 '{"texto":"<máximo 1 o 2 oraciones cortas para leer en voz alta>",'
                 '"emocion":"happy|laugh|neutral|curious|surprised|shock|shy|complicit|confident|oops|angry|sad|thinking",'
@@ -522,7 +557,8 @@ class GeminiAssistant:
                     print(f"[LLM] Cambiando a modelo rápido: {model_name}", flush=True)
                     self._active_model = model_name
                 raw_text = response.text or ""
-                texto, emocion, accion = _parse_structured_reply(raw_text)
+                texto, raw_emocion, accion = _parse_structured_reply(raw_text)
+                emocion = _infer_natural_emotion(prompt, texto, raw_emocion)
                 p_tok, c_tok = _extract_token_counts(response, prompt, raw_text)
                 return AssistantReply(
                     texto=texto,

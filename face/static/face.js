@@ -274,7 +274,7 @@
     syncCaptionsUi();
   }
 
-  function setEmotionHint(emotion, durationMs = 4500) {
+  function setEmotionHint(emotion, durationMs = 7500) {
     const allowed = new Set([
       "happy", "laugh", "neutral", "curious", "surprised", "shock",
       "shy", "complicit", "confident", "oops", "angry", "sad", "thinking",
@@ -2064,149 +2064,164 @@
     }
   }
 
+  function applyExpressionOverrides(t, now) {
+    if (now >= emotionUntil) return;
+    if (currentEmotion === "happy") {
+      t.crescent = 1.0;
+      t.cheekGlow = Math.max(t.cheekGlow, 0.55);
+      t.mouthSmile = Math.max(t.mouthSmile, 0.62);
+    } else if (currentEmotion === "laugh") {
+      t.crescent = 1.0;
+      t.cheekGlow = Math.max(t.cheekGlow, 0.85);
+      t.mouthOpen = Math.max(t.mouthOpen, 0.34);
+      t.mouthSmile = 0.72;
+      t.gazeY -= Math.abs(Math.sin(now * 0.016)) * 5;
+    } else if (currentEmotion === "complicit") {
+      t.lidTop = 0.50;
+      t.lidSlant = 0.22;
+      t.eyeAsym = -0.14;
+      t.gazeX = 10;
+      t.tilt = -0.075;
+      t.mouthSmile = Math.max(t.mouthSmile, 0.48);
+    } else if (currentEmotion === "confident") {
+      t.lidTop = 0.28;
+      t.lidSlant = 0.44;
+      t.scaleX = 1.08;
+      t.mouthSmile = Math.max(t.mouthSmile, 0.42);
+      t.glow = 1.18;
+    } else if (currentEmotion === "oops") {
+      t.lidTop = 0.28;
+      t.lidSlant = -0.26;
+      t.arch = Math.max(t.arch, 0.34);
+      t.mouthOpen = Math.max(t.mouthOpen, 0.20);
+      t.mouthSmile = 0.0;
+      t.tilt = 0.04;
+    } else if (currentEmotion === "shy") {
+      t.lidTop = 0.42;
+      t.crescent = 0.32;
+      t.mouthSmile = 0.26;
+      t.tilt = 0.08;
+    } else if (currentEmotion === "curious") {
+      t.tilt = 0.13;
+      t.gazeX = 18;
+      t.gazeY = -11;
+      t.eyeAsym = 0.24;
+    } else if (currentEmotion === "surprised") {
+      t.scaleX = 1.18;
+      t.scaleY = 1.32;
+      t.mouthOpen = Math.max(t.mouthOpen, 0.44);
+      t.mouthSmile = 0.0;
+      t.glow = 1.32;
+    } else if (currentEmotion === "shock") {
+      t.scaleX = 1.16;
+      t.scaleY = 1.28;
+      t.gazeX = -7 + Math.sin(now * 0.055) * 2.5;
+      t.gazeY = -5;
+      t.mouthOpen = Math.max(t.mouthOpen, 0.50);
+      t.mouthSmile = 0.0;
+      t.glow = 1.35;
+    } else if (currentEmotion === "angry") {
+      t.lidTop = 0.40;
+      t.lidSlant = 0.84;
+      t.mouthSmile = -0.34;
+      t.cheekGlow = 0.0;
+      t.tilt = -0.055;
+      t.glow = 1.25;
+    } else if (currentEmotion === "sad") {
+      t.lidTop = 0.34;
+      t.lidSlant = -0.68;
+      t.gazeY = 8;
+      t.mouthSmile = -0.36;
+      t.cheekGlow = 0.0;
+      t.tilt = 0.06;
+    }
+  }
+
   function updateTargets(now, dt) {
-    let targetScaleX = 1.0;
-    let targetScaleY = 1.0;
-    let targetArch = 0.0;
-    let targetGazeX = 0.0;
-    let targetGazeY = 0.0;
-    let targetMouthOpen = 0.0;
-    let targetMouthSmile = 0.28;
-    let targetGlow = 1.0;
-    let targetListenPulse = 0.0;
-    let targetThinkPulse = 0.0;
-    let targetSpeakPulse = 0.0;
-    let targetCheekGlow = 0.18;
-    let targetTilt = 0.0;
-    let targetLidTop = 0.0;
-    let targetLidSlant = 0.0;
-    let targetCrescent = 0.0;
-    let targetEyeAsym = 0.0;
+    const t = {
+      scaleX: 1.0,
+      scaleY: 1.0,
+      arch: 0.0,
+      gazeX: 0.0,
+      gazeY: 0.0,
+      mouthOpen: 0.0,
+      mouthSmile: 0.28,
+      glow: 1.0,
+      listenPulse: 0.0,
+      thinkPulse: 0.0,
+      speakPulse: 0.0,
+      cheekGlow: 0.18,
+      tilt: 0.0,
+      lidTop: 0.0,
+      lidSlant: 0.0,
+      crescent: 0.0,
+      eyeAsym: 0.0,
+    };
 
     if (remote.state === "idle") {
-      targetGazeX = idleToy ? toyEyeNormX * 30 : idleTargetGazeX;
-      targetGazeY = idleToy ? toyEyeNormY * 18 : idleTargetGazeY;
-      targetMouthSmile = 0.30 + Math.sin(now * 0.0014) * 0.06;
-      targetGlow = 0.95 + Math.sin(now * 0.002) * 0.1;
-      targetCheekGlow = 0.22;
-      targetTilt = idleToy ? toyEyeNormX * 0.05 : Math.sin(now * 0.0009) * 0.015;
-      if (now < emotionUntil) {
-        if (currentEmotion === "happy") {
-          targetCrescent = 1.0;
-          targetCheekGlow = 0.45;
-          targetMouthSmile = 0.54;
-        } else if (currentEmotion === "laugh") {
-          targetCrescent = 1.0;
-          targetCheekGlow = 0.72;
-          targetMouthOpen = 0.24;
-          targetMouthSmile = 0.65;
-        } else if (currentEmotion === "complicit") {
-          targetLidTop = 0.42;
-          targetLidSlant = 0.14;
-          targetGazeX = 8;
-          targetTilt = -0.05;
-          targetMouthSmile = 0.42;
-        } else if (currentEmotion === "confident") {
-          targetLidTop = 0.24;
-          targetLidSlant = 0.32;
-          targetScaleX = 1.06;
-          targetMouthSmile = 0.38;
-        } else if (currentEmotion === "oops") {
-          targetLidTop = 0.22;
-          targetLidSlant = -0.18;
-          targetArch = 0.24;
-          targetMouthOpen = 0.14;
-          targetMouthSmile = 0.0;
-        } else if (currentEmotion === "shy") {
-          targetLidTop = 0.34;
-          targetCrescent = 0.35;
-          targetMouthSmile = 0.22;
-          targetTilt = 0.055;
-        } else if (currentEmotion === "curious") {
-          targetTilt = 0.095;
-          targetGazeX = 14;
-          targetGazeY = -8;
-          targetEyeAsym = 0.14;
-        } else if (currentEmotion === "surprised") {
-          targetScaleX = 1.13;
-          targetScaleY = 1.22;
-          targetMouthOpen = 0.32;
-          targetMouthSmile = 0.0;
-        } else if (currentEmotion === "shock") {
-          targetScaleX = 1.10;
-          targetScaleY = 1.18;
-          targetGazeX = -6;
-          targetGazeY = -4;
-          targetMouthOpen = 0.40;
-          targetMouthSmile = 0.0;
-        } else if (currentEmotion === "angry") {
-          targetLidTop = 0.36;
-          targetLidSlant = 0.62;
-          targetMouthSmile = -0.22;
-          targetCheekGlow = 0.0;
-          targetTilt = -0.04;
-        } else if (currentEmotion === "sad") {
-          targetLidTop = 0.28;
-          targetLidSlant = -0.46;
-          targetGazeY = 6;
-          targetMouthSmile = -0.26;
-          targetCheekGlow = 0.0;
-          targetTilt = 0.045;
-        }
-      }
+      t.gazeX = idleToy ? toyEyeNormX * 30 : idleTargetGazeX;
+      t.gazeY = idleToy ? toyEyeNormY * 18 : idleTargetGazeY;
+      t.mouthSmile = 0.30 + Math.sin(now * 0.0014) * 0.06;
+      t.glow = 0.95 + Math.sin(now * 0.002) * 0.1;
+      t.cheekGlow = 0.22;
+      t.tilt = idleToy ? toyEyeNormX * 0.05 : Math.sin(now * 0.0009) * 0.015;
+      applyExpressionOverrides(t, now);
     } else if (remote.state === "listening") {
       const boost = remote.level * 0.09;
-      targetScaleX = 1.08 + boost;
-      targetScaleY = 1.14 + boost;
-      targetGazeX = 0;
-      targetGazeY = -4;
-      targetMouthSmile = 0.14;
-      targetGlow = 1.25 + remote.level * 0.5;
-      targetListenPulse = 0.65 + remote.level * 0.35;
-      targetCheekGlow = 0.35 + remote.level * 0.25;
-      targetTilt = -0.018;
+      t.scaleX = 1.08 + boost;
+      t.scaleY = 1.14 + boost;
+      t.gazeX = 0;
+      t.gazeY = -4;
+      t.mouthSmile = 0.14;
+      t.glow = 1.25 + remote.level * 0.5;
+      t.listenPulse = 0.65 + remote.level * 0.35;
+      t.cheekGlow = 0.35 + remote.level * 0.25;
+      t.tilt = -0.018;
     } else if (remote.state === "thinking") {
       const wave = Math.sin(now * 0.0032);
-      targetScaleX = 0.96;
-      targetScaleY = 0.85 + Math.sin(now * 0.006) * 0.06;
-      targetGazeX = wave * 24;
-      targetGazeY = -15 + Math.cos(now * 0.004) * 4;
-      targetMouthSmile = 0.0;
-      targetGlow = 0.92 + Math.sin(now * 0.008) * 0.28;
-      targetThinkPulse = 1.0;
-      targetCheekGlow = 0.1;
-      targetTilt = wave * 0.032;
+      t.scaleX = 0.96;
+      t.scaleY = 0.85 + Math.sin(now * 0.006) * 0.06;
+      t.gazeX = wave * 24;
+      t.gazeY = -15 + Math.cos(now * 0.004) * 4;
+      t.mouthSmile = 0.0;
+      t.glow = 0.92 + Math.sin(now * 0.008) * 0.28;
+      t.thinkPulse = 1.0;
+      t.cheekGlow = 0.1;
+      t.tilt = wave * 0.032;
     } else if (remote.state === "speaking") {
-      targetScaleX = 1.03 + remote.level * 0.04;
-      targetScaleY = 0.99;
-      targetArch = 0.56 + remote.level * 0.38;
-      targetGazeX = Math.sin(now * 0.0024) * 6;
-      targetGazeY = -2;
-      targetMouthOpen = Math.max(0.06, Math.min(1.0, remote.level * 1.18));
-      targetMouthSmile = 0.48;
-      targetGlow = 1.18 + remote.level * 0.45;
-      targetSpeakPulse = 0.55 + remote.level * 0.45;
-      targetCheekGlow = 0.55 + remote.level * 0.45;
-      targetTilt = Math.sin(now * 0.0035) * 0.022;
+      t.scaleX = 1.03 + remote.level * 0.04;
+      t.scaleY = 0.99;
+      t.arch = 0.38 + remote.level * 0.35;
+      t.gazeX = Math.sin(now * 0.0024) * 6;
+      t.gazeY = -2;
+      t.mouthOpen = Math.max(0.06, Math.min(1.0, remote.level * 1.18));
+      t.mouthSmile = 0.45;
+      t.glow = 1.18 + remote.level * 0.45;
+      t.speakPulse = 0.55 + remote.level * 0.45;
+      t.cheekGlow = 0.45 + remote.level * 0.45;
+      t.tilt = Math.sin(now * 0.0035) * 0.022;
+      // Las expresiones también salen vivas mientras Chuzy habla
+      applyExpressionOverrides(t, now);
+      t.mouthOpen = Math.max(t.mouthOpen, Math.min(1.0, remote.level * 1.18));
     }
 
-    anim.eyeScaleX = lerp(anim.eyeScaleX, targetScaleX, dt * 8);
-    anim.eyeScaleY = lerp(anim.eyeScaleY, targetScaleY, dt * 8);
-    anim.eyeArch = lerp(anim.eyeArch, targetArch, dt * 7);
-    anim.gazeX = lerp(anim.gazeX, targetGazeX, dt * (idleToy ? 9.0 : 5.5));
-    anim.gazeY = lerp(anim.gazeY, targetGazeY, dt * (idleToy ? 9.0 : 5.5));
-    anim.mouthOpen = lerp(anim.mouthOpen, targetMouthOpen, dt * 18);
-    anim.mouthSmile = lerp(anim.mouthSmile, targetMouthSmile, dt * 8);
-    anim.glow = lerp(anim.glow, targetGlow, dt * 8);
-    anim.listenPulse = lerp(anim.listenPulse, targetListenPulse, dt * 10);
-    anim.thinkPulse = lerp(anim.thinkPulse, targetThinkPulse, dt * 7);
-    anim.speakPulse = lerp(anim.speakPulse, targetSpeakPulse, dt * 10);
-    anim.cheekGlow = lerp(anim.cheekGlow, targetCheekGlow, dt * 6);
-    anim.tilt = lerp(anim.tilt, targetTilt, dt * 5);
-    anim.lidTop = lerp(anim.lidTop, targetLidTop, dt * 9);
-    anim.lidSlant = lerp(anim.lidSlant, targetLidSlant, dt * 9);
-    anim.crescent = lerp(anim.crescent, targetCrescent, dt * 9);
-    anim.eyeAsym = lerp(anim.eyeAsym, targetEyeAsym, dt * 8);
+    anim.eyeScaleX = lerp(anim.eyeScaleX, t.scaleX, dt * 8.5);
+    anim.eyeScaleY = lerp(anim.eyeScaleY, t.scaleY, dt * 8.5);
+    anim.eyeArch = lerp(anim.eyeArch, t.arch, dt * 8);
+    anim.gazeX = lerp(anim.gazeX, t.gazeX, dt * (idleToy ? 9.0 : 5.5));
+    anim.gazeY = lerp(anim.gazeY, t.gazeY, dt * (idleToy ? 9.0 : 5.5));
+    anim.mouthOpen = lerp(anim.mouthOpen, t.mouthOpen, dt * 18);
+    anim.mouthSmile = lerp(anim.mouthSmile, t.mouthSmile, dt * 8);
+    anim.glow = lerp(anim.glow, t.glow, dt * 8);
+    anim.listenPulse = lerp(anim.listenPulse, t.listenPulse, dt * 10);
+    anim.thinkPulse = lerp(anim.thinkPulse, t.thinkPulse, dt * 7);
+    anim.speakPulse = lerp(anim.speakPulse, t.speakPulse, dt * 10);
+    anim.cheekGlow = lerp(anim.cheekGlow, t.cheekGlow, dt * 6);
+    anim.tilt = lerp(anim.tilt, t.tilt, dt * 6);
+    anim.lidTop = lerp(anim.lidTop, t.lidTop, dt * 10);
+    anim.lidSlant = lerp(anim.lidSlant, t.lidSlant, dt * 10);
+    anim.crescent = lerp(anim.crescent, t.crescent, dt * 10);
+    anim.eyeAsym = lerp(anim.eyeAsym, t.eyeAsym, dt * 9);
   }
 
   function drawAmbientAura(cx, cy, baseScale, now) {
@@ -2465,53 +2480,53 @@
   }
 
   function drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, eyeY, baseScale, now) {
-    if (remote.state !== "idle" || now >= emotionUntil) return;
+    if ((remote.state !== "idle" && remote.state !== "speaking") || now >= emotionUntil) return;
     const expr = currentEmotion;
-    const fade = Math.min(1, (emotionUntil - now) / 600);
+    const fade = Math.min(1, (emotionUntil - now) / 700);
     if (fade <= 0.02) return;
 
     ctx.save();
     ctx.globalAlpha = fade;
 
-    // 1. Risa de ojos: destellos y chispas arriba
+    // 1. Risa de ojos: destellos y chispas amplias arriba
     if (expr === "laugh") {
       ctx.strokeStyle = "#8cff66";
       ctx.shadowColor = "#8cff66";
-      ctx.shadowBlur = 10;
-      ctx.lineWidth = Math.max(2, 2.6 * baseScale);
+      ctx.shadowBlur = 14;
+      ctx.lineWidth = Math.max(2.6, 3.2 * baseScale);
       ctx.lineCap = "round";
-      const cy = eyeY - eyeH * 0.62;
-      for (const sx of [leftEyeX - eyeW * 0.35, rightEyeX + eyeW * 0.35]) {
+      const cy = eyeY - eyeH * 0.65;
+      for (const sx of [leftEyeX - eyeW * 0.38, rightEyeX + eyeW * 0.38]) {
         for (let k = -1; k <= 1; k++) {
-          const ang = -Math.PI / 2 + k * 0.45;
+          const ang = -Math.PI / 2 + k * 0.48;
           ctx.beginPath();
-          ctx.moveTo(sx + Math.cos(ang) * 8 * baseScale, cy + Math.sin(ang) * 8 * baseScale);
-          ctx.lineTo(sx + Math.cos(ang) * 18 * baseScale, cy + Math.sin(ang) * 18 * baseScale);
+          ctx.moveTo(sx + Math.cos(ang) * 10 * baseScale, cy + Math.sin(ang) * 10 * baseScale);
+          ctx.lineTo(sx + Math.cos(ang) * 24 * baseScale, cy + Math.sin(ang) * 24 * baseScale);
           ctx.stroke();
         }
       }
       const midX = (leftEyeX + rightEyeX) / 2;
-      const midY = eyeY - eyeH * 0.75;
+      const midY = eyeY - eyeH * 0.80;
       ctx.beginPath();
-      ctx.moveTo(midX - 6 * baseScale, midY);
-      ctx.lineTo(midX + 6 * baseScale, midY);
-      ctx.moveTo(midX, midY - 6 * baseScale);
-      ctx.lineTo(midX, midY + 6 * baseScale);
+      ctx.moveTo(midX - 8 * baseScale, midY);
+      ctx.lineTo(midX + 8 * baseScale, midY);
+      ctx.moveTo(midX, midY - 8 * baseScale);
+      ctx.lineTo(midX, midY + 8 * baseScale);
       ctx.stroke();
     }
 
-    // 2. Complicidad: estrella brillante arriba a la derecha
+    // 2. Complicidad: estrella brillante más grande arriba a la derecha
     if (expr === "complicit") {
-      const sx = rightEyeX + eyeW * 0.78;
-      const sy = eyeY - eyeH * 0.56;
-      const rot = now * 0.0025;
+      const sx = rightEyeX + eyeW * 0.82;
+      const sy = eyeY - eyeH * 0.58;
+      const rot = now * 0.0028;
       ctx.strokeStyle = "#8cff66";
       ctx.shadowColor = "#8cff66";
-      ctx.shadowBlur = 12;
-      ctx.lineWidth = Math.max(2, 2.4 * baseScale);
+      ctx.shadowBlur = 16;
+      ctx.lineWidth = Math.max(2.5, 3.0 * baseScale);
       for (let i = 0; i < 4; i++) {
         const a = rot + (i * Math.PI) / 4;
-        const r = (i % 2 === 0 ? 13 : 9) * baseScale;
+        const r = (i % 2 === 0 ? 17 : 11) * baseScale;
         ctx.beginPath();
         ctx.moveTo(sx - Math.cos(a) * r, sy - Math.sin(a) * r);
         ctx.lineTo(sx + Math.cos(a) * r, sy + Math.sin(a) * r);
@@ -2519,69 +2534,69 @@
       }
     }
 
-    // 3. Seguro: rayos radiales alrededor de los ojos
+    // 3. Seguro: rayos radiales bien marcados alrededor de los ojos
     if (expr === "confident") {
       ctx.strokeStyle = "#8cff66";
       ctx.shadowColor = "#8cff66";
-      ctx.shadowBlur = 10;
-      ctx.lineWidth = Math.max(2, 2.4 * baseScale);
+      ctx.shadowBlur = 14;
+      ctx.lineWidth = Math.max(2.4, 3.0 * baseScale);
       ctx.lineCap = "round";
       const midX = (leftEyeX + rightEyeX) / 2;
-      for (let i = 0; i < 8; i++) {
-        const a = Math.PI + (i / 7) * Math.PI;
-        const rx = 185 * baseScale;
-        const ry = 105 * baseScale;
+      for (let i = 0; i < 10; i++) {
+        const a = Math.PI + (i / 9) * Math.PI;
+        const rx = 200 * baseScale;
+        const ry = 115 * baseScale;
         ctx.beginPath();
-        ctx.moveTo(midX + Math.cos(a) * rx * 0.92, eyeY + Math.sin(a) * ry * 0.92);
-        ctx.lineTo(midX + Math.cos(a) * rx * 1.05, eyeY + Math.sin(a) * ry * 1.05);
+        ctx.moveTo(midX + Math.cos(a) * rx * 0.90, eyeY + Math.sin(a) * ry * 0.90);
+        ctx.lineTo(midX + Math.cos(a) * rx * 1.07, eyeY + Math.sin(a) * ry * 1.07);
         ctx.stroke();
       }
     }
 
-    // 4. Oops / Shock: gotita de sudor animada
+    // 4. Oops / Shock: gotita de sudor animada bien visible
     if (expr === "oops" || expr === "shock") {
-      const bob = Math.sin(now * 0.008) * 3 * baseScale;
-      const dx = rightEyeX + eyeW * 0.74;
-      const dy = eyeY - eyeH * 0.28 + bob;
+      const bob = Math.sin(now * 0.009) * 4 * baseScale;
+      const dx = rightEyeX + eyeW * 0.78;
+      const dy = eyeY - eyeH * 0.30 + bob;
       ctx.fillStyle = "#9eff57";
       ctx.shadowColor = "#9eff57";
-      ctx.shadowBlur = 12;
+      ctx.shadowBlur = 16;
       ctx.beginPath();
-      ctx.moveTo(dx, dy - 12 * baseScale);
-      ctx.quadraticCurveTo(dx + 9 * baseScale, dy + 2 * baseScale, dx, dy + 10 * baseScale);
-      ctx.quadraticCurveTo(dx - 9 * baseScale, dy + 2 * baseScale, dx, dy - 12 * baseScale);
+      ctx.moveTo(dx, dy - 16 * baseScale);
+      ctx.quadraticCurveTo(dx + 12 * baseScale, dy + 3 * baseScale, dx, dy + 14 * baseScale);
+      ctx.quadraticCurveTo(dx - 12 * baseScale, dy + 3 * baseScale, dx, dy - 16 * baseScale);
       ctx.fill();
     }
 
-    // 5. Vergüenza / Risa apenada: rubor rosa/coral diagonal debajo de ambos ojos
+    // 5. Vergüenza / Risa apenada: 4 líneas de rubor rosa/magenta brillante bajo ambos ojos
     if (expr === "shy") {
-      ctx.strokeStyle = "#ff5c8a";
-      ctx.shadowColor = "#ff5c8a";
-      ctx.shadowBlur = 10;
-      ctx.lineWidth = Math.max(2.4, 3.0 * baseScale);
+      ctx.strokeStyle = "#ff4f8b";
+      ctx.shadowColor = "#ff4f8b";
+      ctx.shadowBlur = 14;
+      ctx.lineWidth = Math.max(3.0, 3.6 * baseScale);
       ctx.lineCap = "round";
-      const y = eyeY + eyeH * 0.62;
+      const y = eyeY + eyeH * 0.64;
       for (const cx of [leftEyeX, rightEyeX]) {
-        for (let i = -1; i <= 1; i++) {
-          const bx = cx + i * 13 * baseScale;
+        for (let i = -1.5; i <= 1.5; i += 1) {
+          const bx = cx + i * 12 * baseScale;
           ctx.beginPath();
-          ctx.moveTo(bx - 5 * baseScale, y + 6 * baseScale);
-          ctx.lineTo(bx + 5 * baseScale, y - 6 * baseScale);
+          ctx.moveTo(bx - 6 * baseScale, y + 7 * baseScale);
+          ctx.lineTo(bx + 6 * baseScale, y - 7 * baseScale);
           ctx.stroke();
         }
       }
     }
 
-    // 6. Enfado: símbolo rojo de vena manga en esquina superior derecha
+    // 6. Enfado: símbolo rojo grande de vena manga en esquina superior derecha
     if (expr === "angry") {
-      const ax = rightEyeX + eyeW * 0.78;
+      const ax = rightEyeX + eyeW * 0.80;
       const ay = eyeY - eyeH * 0.56;
-      const pulse = 1 + Math.sin(now * 0.015) * 0.14;
-      const s = 9 * baseScale * pulse;
-      ctx.strokeStyle = "#ff4455";
-      ctx.shadowColor = "#ff4455";
-      ctx.shadowBlur = 14;
-      ctx.lineWidth = Math.max(2.4, 3.0 * baseScale);
+      const pulse = 1 + Math.sin(now * 0.016) * 0.16;
+      const s = 13 * baseScale * pulse;
+      ctx.strokeStyle = "#ff3b52";
+      ctx.shadowColor = "#ff3b52";
+      ctx.shadowBlur = 18;
+      ctx.lineWidth = Math.max(3.0, 3.8 * baseScale);
       ctx.lineCap = "round";
       for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
         ctx.beginPath();
@@ -2591,24 +2606,24 @@
       }
     }
 
-    // 7. Tristeza: lágrimas azules cayendo bajo ambos ojos
+    // 7. Tristeza: lágrimas azules anchas y luminosas cayendo bajo ambos ojos
     if (expr === "sad") {
-      const flow = (now * 0.06) % (34 * baseScale);
-      ctx.fillStyle = "rgba(0, 175, 255, 0.82)";
+      const flow = (now * 0.07) % (40 * baseScale);
+      ctx.fillStyle = "rgba(0, 175, 255, 0.90)";
       ctx.shadowColor = "#00b8ff";
-      ctx.shadowBlur = 14;
-      for (const cx of [leftEyeX - eyeW * 0.1, rightEyeX + eyeW * 0.1]) {
-        const topY = eyeY + eyeH * 0.32;
-        const streamW = 16 * baseScale;
-        const streamH = 74 * baseScale;
+      ctx.shadowBlur = 16;
+      for (const cx of [leftEyeX - eyeW * 0.08, rightEyeX + eyeW * 0.08]) {
+        const topY = eyeY + eyeH * 0.30;
+        const streamW = 20 * baseScale;
+        const streamH = 82 * baseScale;
         ctx.beginPath();
-        ctx.roundRect(cx - streamW / 2, topY, streamW, streamH, 8 * baseScale);
+        ctx.roundRect(cx - streamW / 2, topY, streamW, streamH, 10 * baseScale);
         ctx.fill();
-        ctx.fillStyle = "rgba(200, 245, 255, 0.55)";
+        ctx.fillStyle = "rgba(215, 248, 255, 0.70)";
         ctx.beginPath();
-        ctx.arc(cx, topY + 10 * baseScale + flow, 4 * baseScale, 0, Math.PI * 2);
+        ctx.arc(cx, topY + 12 * baseScale + flow, 5 * baseScale, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = "rgba(0, 175, 255, 0.82)";
+        ctx.fillStyle = "rgba(0, 175, 255, 0.90)";
       }
     }
 
