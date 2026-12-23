@@ -1,9 +1,11 @@
 """Base de datos SQLite segura para usuarios (locales y Google), sesiones e historial."""
 
+import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import json
 from pathlib import Path
 import re
 import secrets
@@ -70,9 +72,15 @@ def _verify_password(password: str, stored_hash: str) -> bool:
 class UserStore:
     """Administra cuentas de usuario, sesiones individuales e historial en SQLite."""
 
-    def __init__(self, db_path: str = "data/chuzy.db", default_voice: str = "Orus") -> None:
+    def __init__(
+        self,
+        db_path: str = "data/chuzy.db",
+        default_voice: str = "Orus",
+        session_secret: str = "",
+    ) -> None:
         self.db_path = Path(db_path)
         self.default_voice = default_voice if default_voice in ALLOWED_VOICES else "Orus"
+        self._session_secret = (session_secret or secrets.token_urlsafe(32)).encode("utf-8")
         self._lock = threading.Lock()
         try:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -114,6 +122,11 @@ class UserStore:
                     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     created_at TEXT NOT NULL,
                     expires_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS revoked_tokens (
+                    token_hash TEXT PRIMARY KEY,
+                    revoked_at TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS messages (
@@ -305,12 +318,138 @@ class UserStore:
                 return None
             return self._row_to_user(row)
 
-    def create_session(self, user_id: int, days_valid: int = 30) -> str:
-        raw_token = secrets.token_urlsafe(32)
-        token_hash = hash_session_token(raw_token)
+    def _sign_token_claims(self, claims: dict[str, object]) -> str:
+        raw_json = json.dumps(claims, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        payload_b64 = base64.urlsafe_b64encode(raw_json).decode("ascii").rstrip("=")
+        sig = hmac.new(self._session_secret, payload_b64.encode("ascii"), hashlib.sha256).digest()
+        sig_b64 = base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
+        return f"v1.{payload_b64}.{sig_b64}"
+
+    def _verify_token_claims(self, token: str) -> Optional[dict[str, object]]:
+        if not token.startswith("v1."):
+            return None
+        parts = token.split(".", 2)
+        if len(parts) != 3:
+            return None
+        _, payload_b64, sig_b64 = parts
+        expected_sig = hmac.new(
+            self._session_secret,
+            payload_b64.encode("ascii"),
+            hashlib.sha256,
+        ).digest()
+        expected_b64 = base64.urlsafe_b64encode(expected_sig).decode("ascii").rstrip("=")
+        if not hmac.compare_digest(sig_b64, expected_b64):
+            return None
+        try:
+            padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+        except Exception:
+            return None
+        if not isinstance(claims, dict):
+            return None
+        try:
+            exp_ts = float(claims.get("exp", 0))
+        except (TypeError, ValueError):
+            return None
+        if exp_ts <= _utc_now().timestamp():
+            return None
+        return claims
+
+    def _restore_user_from_claims(self, claims: dict[str, object]) -> Optional[UserRecord]:
+        """Restaura usuario en SQLite tras reinicio o disco efímero a partir de un token firmado."""
+        username = str(claims.get("u", "")).strip().lower()
+        if not username:
+            return None
+        display_name = (str(claims.get("dn", "")).strip() or username)[:48]
+        tts_voice = str(claims.get("tv", self.default_voice)).strip()
+        if tts_voice not in ALLOWED_VOICES:
+            tts_voice = self.default_voice
+        custom_notes = str(claims.get("cn", "")).strip()[:500]
+        email = str(claims.get("em", "")).strip().lower()
+        avatar_url = str(claims.get("av", "")).strip()
+        auth_provider = str(claims.get("ap", "local")).strip() or "local"
+        google_sub = str(claims.get("gs", "")).strip() or None
+
+        row = None
+        if google_sub:
+            row = self._conn.execute(
+                """
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider
+                FROM users
+                WHERE google_sub = ?
+                """,
+                (google_sub,),
+            ).fetchone()
+        if row is None:
+            row = self._conn.execute(
+                """
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider
+                FROM users
+                WHERE username = ?
+                """,
+                (username,),
+            ).fetchone()
+
+        if row is not None:
+            return self._row_to_user(row)
+
+        pw_hash = _hash_password(secrets.token_urlsafe(32))
+        now_iso = _utc_now().isoformat()
+        cur = self._conn.execute(
+            """
+            INSERT INTO users (
+                username, display_name, password_hash, tts_voice, custom_notes,
+                email, google_sub, avatar_url, auth_provider, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                username,
+                display_name,
+                pw_hash,
+                tts_voice,
+                custom_notes,
+                email,
+                google_sub,
+                avatar_url,
+                auth_provider,
+                now_iso,
+            ),
+        )
+        self._conn.commit()
+        return self._row_to_user(self._select_user_by_id(int(cur.lastrowid)))
+
+    def create_session(self, user_id: int, days_valid: int = 90) -> str:
         now = _utc_now()
         expires = now + timedelta(days=days_valid)
         with self._lock:
+            user_row = self._conn.execute(
+                """
+                SELECT id, username, display_name, tts_voice, custom_notes,
+                       email, google_sub, avatar_url, auth_provider
+                FROM users
+                WHERE id = ?
+                """,
+                (user_id,),
+            ).fetchone()
+            if user_row is None:
+                raise ValueError("Usuario no encontrado.")
+
+            claims: dict[str, object] = {
+                "uid": int(user_row["id"]),
+                "u": str(user_row["username"]),
+                "dn": str(user_row["display_name"]),
+                "tv": str(user_row["tts_voice"]),
+                "cn": str(user_row["custom_notes"] or "")[:200],
+                "em": str(user_row["email"] or ""),
+                "av": str(user_row["avatar_url"] or ""),
+                "ap": str(user_row["auth_provider"] or "local"),
+                "gs": str(user_row["google_sub"] or ""),
+                "exp": int(expires.timestamp()),
+                "jti": secrets.token_urlsafe(12),
+            }
+            raw_token = self._sign_token_claims(claims)
+            token_hash = hash_session_token(raw_token)
             # Limpia sesiones expiradas del usuario para mantener la tabla compacta
             self._conn.execute(
                 "DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?",
@@ -328,6 +467,13 @@ class UserStore:
             return None
         token_hash = hash_session_token(token)
         with self._lock:
+            revoked = self._conn.execute(
+                "SELECT 1 FROM revoked_tokens WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            if revoked is not None:
+                return None
+
             row = self._conn.execute(
                 """
                 SELECT u.id, u.username, u.display_name, u.tts_voice, u.custom_notes,
@@ -338,17 +484,32 @@ class UserStore:
                 """,
                 (token_hash,),
             ).fetchone()
-            if row is None:
+            if row is not None:
+                try:
+                    expires_at = datetime.fromisoformat(str(row["expires_at"]))
+                except ValueError:
+                    expires_at = _utc_now() - timedelta(seconds=1)
+                if expires_at <= _utc_now():
+                    self._conn.execute("DELETE FROM sessions WHERE token = ?", (token_hash,))
+                    self._conn.commit()
+                    return None
+                return self._row_to_user(row)
+
+            # Respaldo sin estado: si SQLite se reinició en la nube, restaura sesión desde el token HMAC
+            claims = self._verify_token_claims(token)
+            if claims is None:
                 return None
-            try:
-                expires_at = datetime.fromisoformat(str(row["expires_at"]))
-            except ValueError:
-                expires_at = _utc_now() - timedelta(seconds=1)
-            if expires_at <= _utc_now():
-                self._conn.execute("DELETE FROM sessions WHERE token = ?", (token_hash,))
-                self._conn.commit()
+            restored = self._restore_user_from_claims(claims)
+            if restored is None:
                 return None
-            return self._row_to_user(row)
+            now = _utc_now()
+            expires = datetime.fromtimestamp(float(claims["exp"]), tz=timezone.utc)
+            self._conn.execute(
+                "INSERT OR IGNORE INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (token_hash, restored.id, now.isoformat(), expires.isoformat()),
+            )
+            self._conn.commit()
+            return restored
 
     def delete_session(self, token: str) -> None:
         if not token:
@@ -356,6 +517,10 @@ class UserStore:
         token_hash = hash_session_token(token)
         with self._lock:
             self._conn.execute("DELETE FROM sessions WHERE token = ?", (token_hash,))
+            self._conn.execute(
+                "INSERT OR IGNORE INTO revoked_tokens (token_hash, revoked_at) VALUES (?, ?)",
+                (token_hash, _utc_now().isoformat()),
+            )
             self._conn.commit()
 
     def update_user_profile(

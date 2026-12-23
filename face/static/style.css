@@ -147,16 +147,34 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 18px;
+  padding: 10px 20px;
   border-radius: 999px;
-  border: 1px solid rgba(0, 229, 255, 0.22);
-  background: rgba(0, 20, 26, 0.68);
-  color: rgba(0, 229, 255, 0.85);
+  border: 1px solid rgba(0, 229, 255, 0.28);
+  background: linear-gradient(180deg, rgba(0, 32, 42, 0.78), rgba(0, 14, 20, 0.84));
+  color: rgba(196, 249, 255, 0.92);
   font-size: 13px;
   letter-spacing: 0.02em;
   cursor: pointer;
-  backdrop-filter: blur(8px);
-  transition: border-color 0.25s ease, box-shadow 0.25s ease, opacity 0.25s ease;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(0, 229, 255, 0.14);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, opacity 0.25s ease, transform 0.2s ease;
+}
+
+.talk-pill[data-state="listening"] {
+  border-color: rgba(0, 229, 255, 0.85);
+  box-shadow: 0 0 24px rgba(0, 229, 255, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.talk-pill[data-state="thinking"] {
+  border-color: rgba(120, 235, 255, 0.6);
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.22);
+}
+
+.talk-pill[data-state="speaking"] {
+  border-color: rgba(0, 229, 255, 0.78);
+  box-shadow: 0 0 22px rgba(0, 229, 255, 0.28);
+  color: #ffffff;
 }
 
 .talk-pill:hover {
@@ -225,13 +243,51 @@ body {
 
 .modal-card {
   width: 100%;
-  max-width: 400px;
+  max-width: 410px;
   padding: 26px 24px;
-  border-radius: 20px;
-  border: 1px solid rgba(0, 229, 255, 0.34);
-  background: rgba(0, 14, 20, 0.94);
-  box-shadow: 0 0 40px rgba(0, 229, 255, 0.15);
+  border-radius: 22px;
+  border: 1px solid rgba(0, 229, 255, 0.38);
+  background: radial-gradient(circle at top center, rgba(0, 48, 62, 0.42), rgba(0, 12, 18, 0.96) 62%);
+  box-shadow: 0 0 48px rgba(0, 229, 255, 0.18), inset 0 1px 0 rgba(0, 229, 255, 0.22);
   color: #e6fbff;
+}
+
+.auth-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  margin-bottom: 10px;
+}
+
+.auth-eye {
+  width: 22px;
+  height: 26px;
+  border-radius: 9px;
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #7ff4ff 32%, #00e5ff 100%);
+  box-shadow: 0 0 14px rgba(0, 229, 255, 0.75);
+  animation: mini-blink 4.6s ease-in-out infinite;
+}
+
+@keyframes mini-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  96% { transform: scaleY(0.1); }
+}
+
+.remember-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: rgba(190, 245, 255, 0.85);
+  cursor: pointer;
+}
+
+.remember-row input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: #00e5ff;
+  cursor: pointer;
 }
 
 .modal-header {

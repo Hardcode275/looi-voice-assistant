@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=11" />
+  <link rel="stylesheet" href="/static/style.css?v=12" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -42,6 +42,10 @@
     <!-- Modal de Inicio de Sesión / Registro -->
     <section id="auth-overlay" class="modal-overlay hidden" aria-label="Inicio de sesión">
       <div class="modal-card">
+        <div class="auth-logo" aria-hidden="true">
+          <span class="auth-eye"></span>
+          <span class="auth-eye"></span>
+        </div>
         <h1 class="modal-title">Chuzy</h1>
         <p class="modal-subtitle">Tu asistente personal con memoria e historial propio</p>
 
@@ -73,6 +77,11 @@
           <label class="field-label">
             Contraseña
             <input id="auth-password" type="password" autocomplete="current-password" placeholder="Mínimo 6 caracteres" required />
+          </label>
+
+          <label class="remember-row">
+            <input id="auth-remember" type="checkbox" checked />
+            <span>Mantener sesión abierta en este dispositivo</span>
           </label>
 
           <p id="auth-error" class="form-error hidden"></p>
@@ -126,6 +135,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=11"></script>
+  <script src="/static/face.js?v=12"></script>
 </body>
 </html>

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import deque
+import hashlib
 import hmac
 from pathlib import Path
 import secrets
@@ -21,18 +22,20 @@ from storage import ALLOWED_VOICES, UserRecord, UserStore, hash_session_token
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SESSION_COOKIE = "chuzy_session"
 OAUTH_STATE_COOKIE = "chuzy_oauth_state"
-SESSION_MAX_AGE_SECONDS = 30 * 24 * 3600
+SESSION_MAX_AGE_SECONDS = 90 * 24 * 3600
 
 
 class RegisterRequest(BaseModel):
     username: str
     password: str
     display_name: str = ""
+    remember_me: bool = True
 
 
 class LoginRequest(BaseModel):
     username: str
     password: str
+    remember_me: bool = True
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -189,19 +192,28 @@ def _request_proto_and_host(request_or_ws: Request | WebSocket) -> tuple[str, st
     return proto, host
 
 
+def _normalize_host(host: str) -> str:
+    h = host.strip().lower()
+    if h.endswith(":80"):
+        h = h[:-3]
+    elif h.endswith(":443"):
+        h = h[:-4]
+    return h
+
+
 def _is_valid_origin(request_or_ws: Request | WebSocket, public_base_url: str) -> bool:
     origin = request_or_ws.headers.get("origin", "").strip()
     if not origin:
         return True
     parsed_origin = urlparse(origin)
-    origin_host = parsed_origin.netloc.lower()
+    origin_host = _normalize_host(parsed_origin.netloc)
     if not origin_host:
         return False
 
     _, req_host = _request_proto_and_host(request_or_ws)
-    allowed_hosts = {req_host.lower()}
+    allowed_hosts = {_normalize_host(req_host)}
     if public_base_url:
-        pub_host = urlparse(public_base_url).netloc.lower()
+        pub_host = _normalize_host(urlparse(public_base_url).netloc)
         if pub_host:
             allowed_hosts.add(pub_host)
     return origin_host in allowed_hosts
@@ -217,17 +229,67 @@ def _build_redirect_uri(request: Request, public_base_url: str) -> str:
     return f"{proto}://{host}/api/auth/google/callback"
 
 
-def _set_session_cookie(response: Response, token: str, request: Request) -> None:
+def _set_session_cookie(
+    response: Response,
+    token: str,
+    request: Request,
+    persistent: bool = True,
+    public_base_url: str = "",
+) -> None:
     proto, _ = _request_proto_and_host(request)
-    response.set_cookie(
-        key=SESSION_COOKIE,
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=(proto == "https"),
-        max_age=SESSION_MAX_AGE_SECONDS,
-        path="/",
-    )
+    is_https = proto == "https" or public_base_url.startswith("https://")
+    cookie_kwargs: dict[str, Any] = {
+        "key": SESSION_COOKIE,
+        "value": token,
+        "httponly": True,
+        "samesite": "lax",
+        "secure": is_https,
+        "path": "/",
+    }
+    if persistent:
+        cookie_kwargs["max_age"] = SESSION_MAX_AGE_SECONDS
+    response.set_cookie(**cookie_kwargs)
+
+
+def _extract_session_token(request: Request) -> str:
+    cookie_tok = request.cookies.get(SESSION_COOKIE, "").strip()
+    if cookie_tok:
+        return cookie_tok
+    auth_header = request.headers.get("authorization", "").strip()
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+    return ""
+
+
+def _sign_oauth_state(prefix: str, secret: str) -> str:
+    ts = str(int(time.time()))
+    nonce = secrets.token_urlsafe(12)
+    body = f"{prefix}{ts}.{nonce}"
+    sig = hmac.new(secret.encode("utf-8"), body.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+    return f"{body}.{sig}"
+
+
+def _verify_oauth_state(state: str, cookie_state: str, secret: str) -> bool:
+    if not state:
+        return False
+    if cookie_state and hmac.compare_digest(state, cookie_state):
+        return True
+    # Respaldo firmado por tiempo si el navegador móvil bloqueó la cookie temporal OAuth
+    parts = state.split(".")
+    if len(parts) != 4:
+        return False
+    prefix_ts = f"{parts[0]}.{parts[1]}"
+    nonce = parts[2]
+    sig = parts[3]
+    body = f"{prefix_ts}.{nonce}"
+    expected = hmac.new(secret.encode("utf-8"), body.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+    if not hmac.compare_digest(sig, expected):
+        return False
+    try:
+        issued_at = int(parts[1])
+    except ValueError:
+        return False
+    return 0 <= (time.time() - issued_at) <= 900
 
 
 def _client_ip(request: Request) -> str:
@@ -247,13 +309,15 @@ def create_app(
     google_client_id: str = "",
     google_client_secret: str = "",
     public_base_url: str = "",
+    session_secret: str = "",
 ) -> FastAPI:
     """Crea la aplicación FastAPI con Google OAuth, perfiles, CSRF/Origin y WebSocket aislado."""
     app = FastAPI(title="Chuzy Voice Assistant")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     google_enabled = bool(google_client_id and google_client_secret)
-    rate_limiter = _AuthRateLimiter(max_attempts=12, window_seconds=300)
+    oauth_hmac_secret = session_secret or secrets.token_urlsafe(32)
+    rate_limiter = _AuthRateLimiter(max_attempts=15, window_seconds=300)
 
     @app.middleware("http")
     async def disable_static_cache(request: Request, call_next):
@@ -264,7 +328,7 @@ def create_app(
         return response
 
     def get_current_user(request: Request) -> Optional[UserRecord]:
-        token = request.cookies.get(SESSION_COOKIE, "")
+        token = _extract_session_token(request)
         return store.get_user_by_session(token)
 
     def require_user(request: Request) -> UserRecord:
@@ -284,11 +348,16 @@ def create_app(
         return {"status": "ok", "audio_mode": hub.audio_mode}
 
     @app.get("/api/auth/me")
-    async def auth_me(request: Request) -> dict[str, Any]:
-        user = get_current_user(request)
+    async def auth_me(request: Request, response: Response) -> dict[str, Any]:
+        token = _extract_session_token(request)
+        user = store.get_user_by_session(token) if token else None
+        if user is not None and token:
+            # Renueva cookie de forma deslizante para mantener la sesión viva en el dispositivo
+            _set_session_cookie(response, token, request, persistent=True, public_base_url=public_base_url)
         return {
             "authenticated": user is not None,
             "user": user.to_public_dict() if user is not None else None,
+            "session_token": token if (user is not None and token) else "",
             "allowed_voices": list(ALLOWED_VOICES),
             "audio_mode": hub.audio_mode,
             "google_oauth_enabled": google_enabled,
@@ -301,7 +370,7 @@ def create_app(
             return RedirectResponse(url="/?auth_error=google_not_configured", status_code=302)
 
         prefix = "p." if popup else "r."
-        oauth_state = f"{prefix}{secrets.token_urlsafe(24)}"
+        oauth_state = _sign_oauth_state(prefix, oauth_hmac_secret)
         redirect_uri = _build_redirect_uri(request, public_base_url)
         print(f"[Auth Google] redirect_uri = {redirect_uri}", flush=True)
         params = urlencode(
@@ -324,8 +393,8 @@ def create_app(
             value=oauth_state,
             httponly=True,
             samesite="lax",
-            secure=(proto == "https"),
-            max_age=600,
+            secure=(proto == "https" or public_base_url.startswith("https://")),
+            max_age=900,
             path="/",
         )
         return resp
@@ -341,7 +410,7 @@ def create_app(
             return RedirectResponse(url="/?auth_error=google_cancelled", status_code=302)
 
         cookie_state = request.cookies.get(OAUTH_STATE_COOKIE, "")
-        if not state or not cookie_state or not hmac.compare_digest(state, cookie_state):
+        if not _verify_oauth_state(state, cookie_state, oauth_hmac_secret):
             return RedirectResponse(url="/?auth_error=google_state_invalid", status_code=302)
 
         if not code or not google_enabled:
@@ -381,13 +450,13 @@ def create_app(
                 email=str(userinfo.get("email", "")),
                 display_name=str(userinfo.get("name", "")),
                 avatar_url=str(userinfo.get("picture", "")),
-                email_verified=bool(userinfo.get("email_verified", False)),
+                email_verified=bool(userinfo.get("email_verified", True)),
             )
         except Exception as exc:
             print(f"[Auth Google Error]: {exc}")
             return RedirectResponse(url="/?auth_error=google_failed", status_code=302)
 
-        old_token = request.cookies.get(SESSION_COOKIE, "")
+        old_token = _extract_session_token(request)
         if old_token:
             store.delete_session(old_token)
             await hub.close_session_clients(hash_session_token(old_token))
@@ -408,7 +477,7 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
         else:
             resp = RedirectResponse(url="/", status_code=302)
         resp.delete_cookie(key=OAUTH_STATE_COOKIE, path="/")
-        _set_session_cookie(resp, session_token, request)
+        _set_session_cookie(resp, session_token, request, persistent=True, public_base_url=public_base_url)
         return resp
 
     @app.post("/api/auth/register")
@@ -434,14 +503,19 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        old_token = request.cookies.get(SESSION_COOKIE, "")
+        old_token = _extract_session_token(request)
         if old_token:
             store.delete_session(old_token)
             await hub.close_session_clients(hash_session_token(old_token))
 
         token = store.create_session(user.id)
-        _set_session_cookie(response, token, request)
-        return {"user": user.to_public_dict(), "allowed_voices": list(ALLOWED_VOICES)}
+        _set_session_cookie(response, token, request, persistent=body.remember_me, public_base_url=public_base_url)
+        return {
+            "user": user.to_public_dict(),
+            "session_token": token,
+            "persistent": body.remember_me,
+            "allowed_voices": list(ALLOWED_VOICES),
+        }
 
     @app.post("/api/auth/login")
     async def auth_login(
@@ -464,20 +538,25 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
                 detail="Usuario o contraseña incorrectos.",
             )
 
-        old_token = request.cookies.get(SESSION_COOKIE, "")
+        old_token = _extract_session_token(request)
         if old_token:
             store.delete_session(old_token)
             await hub.close_session_clients(hash_session_token(old_token))
 
         token = store.create_session(user.id)
-        _set_session_cookie(response, token, request)
-        return {"user": user.to_public_dict(), "allowed_voices": list(ALLOWED_VOICES)}
+        _set_session_cookie(response, token, request, persistent=body.remember_me, public_base_url=public_base_url)
+        return {
+            "user": user.to_public_dict(),
+            "session_token": token,
+            "persistent": body.remember_me,
+            "allowed_voices": list(ALLOWED_VOICES),
+        }
 
     @app.post("/api/auth/logout")
     async def auth_logout(request: Request, response: Response) -> dict[str, bool]:
         if not _is_valid_origin(request, public_base_url):
             raise HTTPException(status_code=403, detail="Origen no autorizado.")
-        token = request.cookies.get(SESSION_COOKIE, "")
+        token = _extract_session_token(request)
         if token:
             store.delete_session(token)
             await hub.close_session_clients(hash_session_token(token))
@@ -485,7 +564,11 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
         return {"ok": True}
 
     @app.put("/api/profile")
-    async def update_profile(body: ProfileUpdateRequest, request: Request) -> dict[str, Any]:
+    async def update_profile(
+        body: ProfileUpdateRequest,
+        request: Request,
+        response: Response,
+    ) -> dict[str, Any]:
         user = require_user(request)
         try:
             updated = store.update_user_profile(
@@ -497,8 +580,11 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        # Emite token actualizado para que preferencias y voz sobrevivan reinicios en la nube
+        new_token = store.create_session(updated.id)
+        _set_session_cookie(response, new_token, request, persistent=True, public_base_url=public_base_url)
         await on_profile_updated(updated)
-        return {"user": updated.to_public_dict()}
+        return {"user": updated.to_public_dict(), "session_token": new_token}
 
     @app.get("/api/history")
     async def get_history(request: Request) -> dict[str, Any]:
@@ -520,19 +606,50 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
             await websocket.close(code=4403)
             return
 
-        token = websocket.cookies.get(SESSION_COOKIE, "")
-        user = store.get_user_by_session(token)
-        if user is None:
-            await websocket.accept()
-            await websocket.close(code=4401)
-            return
+        token = websocket.cookies.get(SESSION_COOKIE, "").strip()
+        user = store.get_user_by_session(token) if token else None
 
-        session_hash = hash_session_token(token)
-        client_id = await hub.connect(websocket, user.id, session_hash)
+        if user is None:
+            # Si el navegador/WebView omitió la cookie en el handshake WS, aceptamos auth por mensaje
+            await websocket.accept()
+            try:
+                await websocket.send_json({"type": "auth_required"})
+                auth_msg = await asyncio.wait_for(websocket.receive_json(), timeout=6.0)
+                if isinstance(auth_msg, dict) and auth_msg.get("action") == "auth":
+                    token = str(auth_msg.get("token", "")).strip()
+                    user = store.get_user_by_session(token) if token else None
+            except Exception:
+                user = None
+
+            if user is None:
+                try:
+                    await websocket.close(code=4401)
+                except Exception:
+                    pass
+                return
+
+            session_hash = hash_session_token(token)
+            client_id = uuid.uuid4().hex
+            hub._clients[client_id] = websocket
+            hub._client_user[client_id] = user.id
+            hub._client_session[client_id] = session_hash
+            hub._client_states[client_id] = hub._default_state()
+            hub._user_clients.setdefault(user.id, set()).add(client_id)
+            hub._session_clients.setdefault(session_hash, set()).add(client_id)
+            await websocket.send_json(hub._payload(client_id))
+            await websocket.send_json({"type": "ws_ready"})
+        else:
+            session_hash = hash_session_token(token)
+            client_id = await hub.connect(websocket, user.id, session_hash)
+            await websocket.send_json({"type": "ws_ready"})
+
         try:
             while True:
                 data = await websocket.receive_json()
-                if isinstance(data, dict) and str(data.get("action", "")).strip():
+                if isinstance(data, dict):
+                    action = str(data.get("action", "")).strip()
+                    if not action or action == "auth":
+                        continue
                     fresh_user = store.get_user_by_session(token)
                     if fresh_user is None:
                         await websocket.close(code=4401)

@@ -128,6 +128,7 @@ class AssistantOrchestrator:
         self.store = UserStore(
             db_path=settings.db_path,
             default_voice=settings.gemini_tts_voice,
+            session_secret=settings.session_secret,
         )
         self.hub = FaceHub(audio_mode=self.audio_mode)
         self.stt = SpeechRecognizer(
@@ -159,6 +160,7 @@ class AssistantOrchestrator:
                 gemini_tts_model=self.settings.gemini_tts_model,
                 gemini_tts_voice=user.tts_voice or self.settings.gemini_tts_voice,
                 gemini_tts_style=self.settings.gemini_tts_style,
+                allow_edge_fallback=self.settings.tts_allow_edge_fallback,
             )
             session = ClientVoiceSession(
                 client_id=client_id,
@@ -284,7 +286,11 @@ class AssistantOrchestrator:
         action = str(payload.get("action", "")).strip()
 
         if action == "greet":
-            if session.greeted or (session.active_task is not None and not session.active_task.done()):
+            if (
+                session.greeted
+                or (session.greeting_task is not None and not session.greeting_task.done())
+                or (session.active_task is not None and not session.active_task.done())
+            ):
                 return
             session.greeted = True
             tz_name = str(payload.get("timezone", "") or "").strip()
@@ -557,7 +563,7 @@ class AssistantOrchestrator:
             await self.hub.set_state(cid, "thinking", 0.0, "Generando voz...")
             audio_bytes, mime_type = await asyncio.wait_for(
                 session.tts.synthesize(reply),
-                timeout=18.0,
+                timeout=28.0,
             )
             if not audio_bytes:
                 await self.hub.set_state(
@@ -686,6 +692,7 @@ async def async_main(open_browser: bool) -> None:
         google_client_id=settings.google_client_id,
         google_client_secret=settings.google_client_secret,
         public_base_url=settings.public_base_url,
+        session_secret=settings.session_secret,
     )
 
     local_url = f"http://127.0.0.1:{settings.port}"

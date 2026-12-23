@@ -4,9 +4,11 @@ import asyncio
 import io
 import re
 import threading
+import time
 from typing import Callable, Optional
 import wave
 
+import edge_tts
 from google import genai
 from google.genai import types
 import numpy as np
@@ -32,6 +34,14 @@ class TextToSpeechPlayer:
         "gemini-3.8-flash-tts",
     )
 
+    _EDGE_VOICE_MAP = {
+        "Orus": "es-MX-JorgeNeural",
+        "Charon": "es-ES-AlvaroNeural",
+        "Kore": "es-MX-DaliaNeural",
+        "Zephyr": "es-ES-ElviraNeural",
+        "Nova": "es-MX-DaliaNeural",
+    }
+
     def __init__(
         self,
         voice: str = "es-MX-JorgeNeural",
@@ -40,6 +50,7 @@ class TextToSpeechPlayer:
         gemini_tts_model: str = "gemini-3.1-flash-tts-preview",
         gemini_tts_voice: str = "Orus",
         gemini_tts_style: str = "",
+        allow_edge_fallback: bool = True,
     ) -> None:
         self.voice = voice
         self.provider = provider
@@ -47,12 +58,15 @@ class TextToSpeechPlayer:
         self._active_tts_model = gemini_tts_model
         self.gemini_tts_voice = gemini_tts_voice
         self.gemini_tts_style = gemini_tts_style
+        self.allow_edge_fallback = allow_edge_fallback
+        self.last_notice = ""
+        self._quota_fallback_until = 0.0
         self._genai_client = (
             genai.Client(
                 api_key=gemini_api_key,
                 http_options=types.HttpOptions(
                     api_version="v1beta",
-                    timeout=12000,
+                    timeout=18000,
                     retry_options=types.HttpRetryOptions(attempts=1),
                 ),
             )
@@ -157,12 +171,33 @@ class TextToSpeechPlayer:
             if on_level is not None:
                 on_level(0.0)
 
+    async def _synthesize_edge_mp3(self, text: str, voice_name: str) -> bytes:
+        edge_voice = self._EDGE_VOICE_MAP.get(voice_name, self.voice) or "es-MX-JorgeNeural"
+        communicate = edge_tts.Communicate(text=text, voice=edge_voice)
+        audio_buffer = bytearray()
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                audio_buffer.extend(chunk["data"])
+        return bytes(audio_buffer)
+
     async def synthesize(self, text: str) -> tuple[bytes, str]:
         """Sintetiza el texto manteniendo el mismo modelo y voz de Gemini TTS."""
+        self.last_notice = ""
         if not text.strip():
             return b"", "audio/wav"
 
         voice_name = (self.gemini_tts_voice or "Orus").strip() or "Orus"
+
+        # Si toda la cuota gratuita de Gemini TTS se agotó recientemente, evita alternar voces cada turno
+        if self.allow_edge_fallback and time.monotonic() < self._quota_fallback_until:
+            try:
+                mp3_bytes = await asyncio.wait_for(self._synthesize_edge_mp3(text, voice_name), timeout=12.0)
+                if mp3_bytes:
+                    self.last_notice = "Cuota diaria de Gemini TTS agotada; usando voz de respaldo"
+                    return mp3_bytes, "audio/mpeg"
+            except Exception:
+                pass
+
         candidate_models: list[str] = []
         for m in (self._active_tts_model, self.gemini_tts_model, *self.FALLBACK_GEMINI_TTS_MODELS):
             if m and m not in candidate_models:
@@ -174,39 +209,60 @@ class TextToSpeechPlayer:
         used_model = self._active_tts_model
 
         for model_name in candidate_models:
-            try:
-                audio_bytes, mime_type = await asyncio.wait_for(
-                    asyncio.to_thread(self._synthesize_gemini_sync, text, model_name),
-                    timeout=13.0,
-                )
-                used_model = model_name
-                self._active_tts_model = model_name
-                break
-            except Exception as exc:
-                last_exc = exc
-                msg = str(exc)
-                is_transient_or_missing = isinstance(exc, asyncio.TimeoutError) or any(
-                    token in msg
-                    for token in (
-                        "RESOURCE_EXHAUSTED",
-                        "429",
-                        "NOT_FOUND",
-                        "404",
-                        "UNAVAILABLE",
-                        "503",
-                        "DEADLINE_EXCEEDED",
-                        "504",
-                        "INTERNAL",
-                        "500",
-                        "timed out",
-                        "timeout",
+            # Reintenta 1 vez sobre el mismo modelo ante saturación/timeout antes de cambiar de modelo
+            attempts = 2 if model_name == self._active_tts_model else 1
+            for attempt in range(attempts):
+                try:
+                    audio_bytes, mime_type = await asyncio.wait_for(
+                        asyncio.to_thread(self._synthesize_gemini_sync, text, model_name),
+                        timeout=18.5,
                     )
-                )
-                if not is_transient_or_missing:
-                    raise
+                    used_model = model_name
+                    self._active_tts_model = model_name
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    msg = str(exc)
+                    is_quota = "RESOURCE_EXHAUSTED" in msg or "429" in msg
+                    is_transient_or_missing = isinstance(exc, asyncio.TimeoutError) or any(
+                        token in msg
+                        for token in (
+                            "RESOURCE_EXHAUSTED",
+                            "429",
+                            "NOT_FOUND",
+                            "404",
+                            "UNAVAILABLE",
+                            "503",
+                            "DEADLINE_EXCEEDED",
+                            "504",
+                            "INTERNAL",
+                            "500",
+                            "timed out",
+                            "timeout",
+                        )
+                    )
+                    if not is_transient_or_missing:
+                        raise
+                    if not is_quota and attempt + 1 < attempts:
+                        await asyncio.sleep(0.45)
+                        continue
+                    break
+            if audio_bytes:
+                break
 
         if not audio_bytes:
             msg = str(last_exc or "")
+            if self.allow_edge_fallback and ("RESOURCE_EXHAUSTED" in msg or "429" in msg or "503" in msg or "UNAVAILABLE" in msg):
+                try:
+                    mp3_bytes = await asyncio.wait_for(self._synthesize_edge_mp3(text, voice_name), timeout=12.0)
+                    if mp3_bytes:
+                        self._quota_fallback_until = time.monotonic() + 300.0
+                        self.last_notice = "Cuota de voz Gemini en pausa; usando respaldo temporal"
+                        print(f"[TTS] Respaldo Edge TTS por cuota agotada ({voice_name})", flush=True)
+                        return mp3_bytes, "audio/mpeg"
+                except Exception:
+                    pass
+
             if "RESOURCE_EXHAUSTED" in msg or "429" in msg:
                 raise RuntimeError(
                     f"Se alcanzó temporalmente la cuota de voz ({voice_name}). "

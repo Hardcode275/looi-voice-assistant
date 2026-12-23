@@ -25,6 +25,7 @@
   const registerNameWrap = document.getElementById("register-name-wrap");
   const authDisplayName = document.getElementById("auth-display-name");
   const authPassword = document.getElementById("auth-password");
+  const authRemember = document.getElementById("auth-remember");
   const authError = document.getElementById("auth-error");
   const authSubmit = document.getElementById("auth-submit");
 
@@ -38,12 +39,45 @@
   const profileMsg = document.getElementById("profile-msg");
   const clearHistoryBtn = document.getElementById("clear-history-btn");
 
+  const TOKEN_STORAGE_KEY = "chuzy_device_token";
+  const USERNAME_STORAGE_KEY = "chuzy_saved_username";
+
   let authMode = "login"; // login | register
   let currentUser = null;
   let googleOauthEnabled = false;
-  let hasSentGreeting = false;
+  let greetedUserId = null;
   let pendingGreetingAudio = null;
   let thinkingWatchdogId = null;
+  let authBootstrapPromise = null;
+  let suppressNextClickUntil = 0;
+
+  function getSavedToken() {
+    try {
+      return localStorage.getItem(TOKEN_STORAGE_KEY) || sessionStorage.getItem(TOKEN_STORAGE_KEY) || "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function saveSessionToken(token, persistent = true) {
+    if (!token) return;
+    try {
+      if (persistent) {
+        localStorage.setItem(TOKEN_STORAGE_KEY, token);
+        sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      } else {
+        sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+      }
+    } catch (_) {}
+  }
+
+  function clearSavedToken() {
+    try {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch (_) {}
+  }
 
   // Wake word manos libres ("Chuzy" / "Hola Chuzy")
   const BrowserSpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
@@ -96,6 +130,7 @@
     thinkPulse: 0,
     speakPulse: 0,
     cheekGlow: 0,
+    tilt: 0,
   };
 
   // Partículas ambientales cian (pre-asignadas para 60 FPS sin basura en memoria)
@@ -136,6 +171,7 @@
   let micStream = null;
   let isRecording = false;
   let isPlayingAudio = false;
+  let isDecodingAudio = false;
   let playbackGeneration = 0;
   let lastPlayedTurnId = null;
   let activeSource = null;
@@ -360,6 +396,7 @@
       remote.state === "idle" &&
       !isRecording &&
       !isPlayingAudio &&
+      !isDecodingAudio &&
       authOverlay.classList.contains("hidden") &&
       profileOverlay.classList.contains("hidden")
     );
@@ -760,8 +797,9 @@
     }
   }
 
-  function stopBrowserPlayback(notifyServer = true) {
+  function stopBrowserPlayback(notifyServer = true, resetIdle = true) {
     playbackGeneration++;
+    isDecodingAudio = false;
     cancelAnimationFrame(levelRafId);
     levelRafId = null;
     if (activeSource) {
@@ -774,11 +812,16 @@
       try { activeAnalyser.disconnect(); } catch (_) {}
       activeAnalyser = null;
     }
+    if (isPlayingAudio) {
+      wakeCooldownUntil = Math.max(wakeCooldownUntil, performance.now() + 900);
+    }
     isPlayingAudio = false;
     remote.level = 0;
-    remote.state = "idle";
-    remote.statusText = "Pulsa Espacio o toca para hablar";
-    updateHud();
+    if (resetIdle) {
+      remote.state = "idle";
+      remote.statusText = "Pulsa Espacio o toca para hablar";
+      updateHud();
+    }
     if (notifyServer) {
       sendAction("interrupt");
     }
@@ -792,7 +835,9 @@
       lastPlayedTurnId = turnId;
     }
 
-    stopBrowserPlayback(false);
+    stopBrowserPlayback(false, false);
+    isDecodingAudio = true;
+    stopWakeWordListener();
     const myGen = playbackGeneration;
 
     try {
@@ -801,6 +846,7 @@
         try { await ctxAudio.resume(); } catch (_) {}
       }
       if (isGreeting && ctxAudio.state !== "running") {
+        isDecodingAudio = false;
         pendingGreetingAudio = { audioB64, turnId, text: greetingText };
         remote.state = "idle";
         remote.level = 0;
@@ -811,6 +857,7 @@
       }
       const buffer = await ctxAudio.decodeAudioData(base64ToArrayBuffer(audioB64));
       if (myGen !== playbackGeneration) {
+        isDecodingAudio = false;
         return;
       }
 
@@ -822,11 +869,12 @@
       source.connect(analyser);
       analyser.connect(ctxAudio.destination);
 
+      isDecodingAudio = false;
       activeSource = source;
       activeAnalyser = analyser;
       isPlayingAudio = true;
       remote.state = "speaking";
-      remote.statusText = "Hablando...";
+      remote.statusText = greetingText && isGreeting ? greetingText : "Hablando...";
       updateHud();
 
       const timeData = new Float32Array(analyser.fftSize);
@@ -846,11 +894,13 @@
         cancelAnimationFrame(levelRafId);
         levelRafId = null;
         isPlayingAudio = false;
+        isDecodingAudio = false;
         activeSource = null;
         activeAnalyser = null;
+        wakeCooldownUntil = Math.max(wakeCooldownUntil, performance.now() + 900);
         remote.level = 0;
         remote.state = "idle";
-        remote.statusText = "Pulsa Espacio o toca para hablar";
+        remote.statusText = "Di 'Hola Chuzy' o pulsa Espacio para hablar";
         updateHud();
         sendAction("speech_ended");
       };
@@ -858,8 +908,9 @@
       source.start(0);
       levelRafId = requestAnimationFrame(pumpLevel);
     } catch (err) {
+      isDecodingAudio = false;
       console.error("Error reproduciendo audio:", err);
-      stopBrowserPlayback(false);
+      stopBrowserPlayback(false, true);
       sendAction("speech_ended");
     }
   }
@@ -876,14 +927,21 @@
 
   function showAuthOverlay() {
     currentUser = null;
-    hasSentGreeting = false;
+    greetedUserId = null;
     pendingGreetingAudio = null;
+    isDecodingAudio = false;
     stopWakeWordListener();
     userBar.classList.add("hidden");
     userAvatar.classList.add("hidden");
     userDot.classList.remove("hidden");
     profileOverlay.classList.add("hidden");
     authOverlay.classList.remove("hidden");
+    try {
+      const savedUser = localStorage.getItem(USERNAME_STORAGE_KEY) || "";
+      if (savedUser && !authUsername.value) {
+        authUsername.value = savedUser;
+      }
+    } catch (_) {}
     remote.state = "idle";
     remote.level = 0;
     remote.statusText = "Inicia sesión para hablar con Chuzy";
@@ -897,6 +955,11 @@
 
   function applyAuthenticatedUser(user) {
     currentUser = user;
+    try {
+      if (user && user.username && user.auth_provider === "local") {
+        localStorage.setItem(USERNAME_STORAGE_KEY, user.username);
+      }
+    } catch (_) {}
     userNameLabel.textContent = user.display_name || user.username;
     if (user.avatar_url) {
       userAvatar.src = user.avatar_url;
@@ -926,10 +989,15 @@
   }
 
   async function apiJson(url, options = {}) {
+    const savedToken = getSavedToken();
+    const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+    if (savedToken && !headers.Authorization) {
+      headers.Authorization = `Bearer ${savedToken}`;
+    }
     const resp = await fetch(url, {
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
       ...options,
+      headers,
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -957,28 +1025,41 @@
   }
 
   async function bootstrapAuth() {
-    showAuthErrorFromUrl();
-    try {
-      const data = await apiJson("/api/auth/me");
-      if (data.audio_mode) remote.audioMode = data.audio_mode;
-      googleOauthEnabled = Boolean(data.google_oauth_enabled);
-      if (data.authenticated && data.user) {
-        applyAuthenticatedUser(data.user);
-      } else {
-        showAuthOverlay();
-      }
-    } catch (_) {
-      showAuthOverlay();
+    if (authBootstrapPromise) {
+      return authBootstrapPromise;
     }
+    authBootstrapPromise = (async () => {
+      showAuthErrorFromUrl();
+      try {
+        const data = await apiJson("/api/auth/me");
+        if (data.audio_mode) remote.audioMode = data.audio_mode;
+        googleOauthEnabled = Boolean(data.google_oauth_enabled);
+        if (data.authenticated && data.user) {
+          if (data.session_token) {
+            const stayInSessionOnly = (() => {
+              try {
+                return Boolean(sessionStorage.getItem(TOKEN_STORAGE_KEY)) && !localStorage.getItem(TOKEN_STORAGE_KEY);
+              } catch (_) {
+                return false;
+              }
+            })();
+            saveSessionToken(data.session_token, !stayInSessionOnly);
+          }
+          applyAuthenticatedUser(data.user);
+        } else {
+          clearSavedToken();
+          showAuthOverlay();
+        }
+      } catch (_) {
+        showAuthOverlay();
+      } finally {
+        authBootstrapPromise = null;
+      }
+    })();
+    return authBootstrapPromise;
   }
 
-  let googlePopup = null;
-
   function onExternalGoogleAuthDone() {
-    if (googlePopup && !googlePopup.closed) {
-      try { googlePopup.close(); } catch (_) {}
-    }
-    googlePopup = null;
     if (!currentUser) {
       bootstrapAuth();
     }
@@ -1013,25 +1094,8 @@
       return;
     }
     unlockAudioContext();
-    const w = 500;
-    const h = 640;
-    const left = Math.max(0, Math.round((window.screen.width - w) / 2));
-    const top = Math.max(0, Math.round((window.screen.height - h) / 2));
-    googlePopup = window.open(
-      "/api/auth/google/login?popup=1",
-      "chuzy_google_auth",
-      `width=${w},height=${h},left=${left},top=${top},resizable=yes,scrollbars=yes`
-    );
-    if (!googlePopup || googlePopup.closed) {
-      window.location.href = "/api/auth/google/login";
-      return;
-    }
-    const pollId = setInterval(() => {
-      if (!googlePopup || googlePopup.closed) {
-        clearInterval(pollId);
-        onExternalGoogleAuthDone();
-      }
-    }, 600);
+    // Redirección directa en la misma ventana: evita bloqueos de popups, COOP y cookies en móviles
+    window.location.href = "/api/auth/google/login";
   });
 
   tabLogin.addEventListener("click", () => setAuthMode("login"));
@@ -1043,10 +1107,12 @@
     authSubmit.disabled = true;
     try {
       unlockAudioContext();
+      const rememberMe = Boolean(authRemember ? authRemember.checked : true);
       const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
       const payload = {
         username: authUsername.value.trim(),
         password: authPassword.value,
+        remember_me: rememberMe,
       };
       if (authMode === "register") {
         payload.display_name = authDisplayName.value.trim();
@@ -1056,6 +1122,9 @@
         body: JSON.stringify(payload),
       });
       authPassword.value = "";
+      if (data.session_token) {
+        saveSessionToken(data.session_token, rememberMe);
+      }
       applyAuthenticatedUser(data.user);
     } catch (err) {
       authError.textContent = err.message;
@@ -1099,6 +1168,16 @@
         }),
       });
       currentUser = data.user;
+      if (data.session_token) {
+        const stayInSessionOnly = (() => {
+          try {
+            return Boolean(sessionStorage.getItem(TOKEN_STORAGE_KEY)) && !localStorage.getItem(TOKEN_STORAGE_KEY);
+          } catch (_) {
+            return false;
+          }
+        })();
+        saveSessionToken(data.session_token, !stayInSessionOnly);
+      }
       userNameLabel.textContent = currentUser.display_name || currentUser.username;
       profileMsg.textContent = "Perfil y memoria guardados.";
       profileMsg.classList.remove("hidden");
@@ -1149,12 +1228,29 @@
   logoutBtn.addEventListener("click", async (event) => {
     event.stopPropagation();
     if (isRecording) stopBrowserRecording(true);
-    if (isPlayingAudio) stopBrowserPlayback(false);
+    if (isPlayingAudio || isDecodingAudio) stopBrowserPlayback(false);
+    clearSavedToken();
     try {
       await apiJson("/api/auth/logout", { method: "POST" });
     } catch (_) {}
     showAuthOverlay();
   });
+
+  function sendInitialGreetingIfNeeded() {
+    if (!currentUser || greetedUserId === currentUser.id) return;
+    greetedUserId = currentUser.id;
+    let tzName = "";
+    try {
+      tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch (_) {}
+    sendAction("greet", {
+      timezone: tzName,
+      utc_offset_minutes: new Date().getTimezoneOffset(),
+    });
+    if (remote.audioMode === "local") {
+      sendAction("set_wake_word", { enabled: wakeEnabled });
+    }
+  }
 
   function connectWebSocket() {
     if (!currentUser) return;
@@ -1169,30 +1265,25 @@
 
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${protocol}://${window.location.host}/ws`);
-
-    ws.onopen = () => {
-      if (!hasSentGreeting && currentUser) {
-        hasSentGreeting = true;
-        let tzName = "";
-        try {
-          tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-        } catch (_) {}
-        ws.send(JSON.stringify({
-          action: "greet",
-          timezone: tzName,
-          utc_offset_minutes: new Date().getTimezoneOffset(),
-        }));
-        if (remote.audioMode === "local") {
-          sendAction("set_wake_word", { enabled: wakeEnabled });
-        }
-      }
-    };
+    const myWs = ws;
 
     ws.onmessage = (event) => {
+      if (ws !== myWs) return;
       try {
         const msg = JSON.parse(event.data);
+        if (msg.type === "auth_required") {
+          const tok = getSavedToken();
+          if (tok) {
+            myWs.send(JSON.stringify({ action: "auth", token: tok }));
+          }
+          return;
+        }
+        if (msg.type === "ws_ready") {
+          sendInitialGreetingIfNeeded();
+          return;
+        }
         if (msg.type === "wake_detected") {
-          if (currentUser && !isRecording && !isPlayingAudio && remote.state === "idle") {
+          if (currentUser && !isRecording && !isPlayingAudio && !isDecodingAudio && remote.state === "idle") {
             triggerWakeActivation();
           }
           return;
@@ -1209,7 +1300,7 @@
         if (msg.audio_mode) {
           remote.audioMode = msg.audio_mode;
         }
-        if (remote.audioMode === "browser" && (isRecording || isPlayingAudio)) {
+        if (remote.audioMode === "browser" && (isRecording || isPlayingAudio || isDecodingAudio)) {
           return;
         }
         if (msg.state && msg.state !== remote.state) {
@@ -1225,21 +1316,23 @@
     };
 
     ws.onclose = async (event) => {
-      if (event.code === 4401 || event.code === 4403) {
-        showAuthOverlay();
-        return;
-      }
+      if (ws !== myWs) return;
       if (!currentUser) return;
-      try {
-        const authCheck = await apiJson("/api/auth/me");
-        if (!authCheck.authenticated) {
-          showAuthOverlay();
-          return;
+      if (event.code === 4401 || event.code === 4403) {
+        try {
+          const authCheck = await apiJson("/api/auth/me");
+          if (!authCheck.authenticated) {
+            clearSavedToken();
+            showAuthOverlay();
+            return;
+          }
+        } catch (_) {
+          // Error transitorio de red/reinicio en Render: reintenta en lugar de cerrar sesión
         }
-      } catch (_) {}
-      statusLabel.textContent = "Reconectando con el asistente...";
+      }
+      statusLabel.textContent = "Reconectando con Chuzy...";
       clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(connectWebSocket, 1500);
+      reconnectTimer = setTimeout(connectWebSocket, 1400);
     };
   }
 
@@ -1298,6 +1391,7 @@
 
   function updateHud() {
     statusLabel.textContent = remote.statusText;
+    talkBtn.dataset.state = remote.state;
     stateDot.classList.toggle("listening", remote.state === "listening");
 
     const showStopReset = Boolean(currentUser) && (
@@ -1333,6 +1427,9 @@
   }
 
   function triggerInteraction() {
+    if (performance.now() < suppressNextClickUntil) {
+      return;
+    }
     if (!currentUser) {
       showAuthOverlay();
       return;
@@ -1345,6 +1442,9 @@
       pendingGreetingAudio = null;
       ensureAudioContext();
       playBrowserAudio(pending.audioB64, pending.turnId, false, pending.text);
+      return;
+    }
+    if (isDecodingAudio) {
       return;
     }
     if (remote.audioMode === "browser") {
@@ -1487,6 +1587,7 @@
     let targetThinkPulse = 0.0;
     let targetSpeakPulse = 0.0;
     let targetCheekGlow = 0.18;
+    let targetTilt = 0.0;
 
     if (remote.state === "idle") {
       targetGazeX = idleTargetGazeX;
@@ -1494,6 +1595,7 @@
       targetMouthSmile = 0.30 + Math.sin(now * 0.0014) * 0.06;
       targetGlow = 0.95 + Math.sin(now * 0.002) * 0.1;
       targetCheekGlow = 0.22;
+      targetTilt = Math.sin(now * 0.0009) * 0.015;
     } else if (remote.state === "listening") {
       const boost = remote.level * 0.09;
       targetScaleX = 1.08 + boost;
@@ -1504,6 +1606,7 @@
       targetGlow = 1.25 + remote.level * 0.5;
       targetListenPulse = 0.65 + remote.level * 0.35;
       targetCheekGlow = 0.35 + remote.level * 0.25;
+      targetTilt = -0.018;
     } else if (remote.state === "thinking") {
       const wave = Math.sin(now * 0.0032);
       targetScaleX = 0.96;
@@ -1514,6 +1617,7 @@
       targetGlow = 0.92 + Math.sin(now * 0.008) * 0.28;
       targetThinkPulse = 1.0;
       targetCheekGlow = 0.1;
+      targetTilt = wave * 0.032;
     } else if (remote.state === "speaking") {
       targetScaleX = 1.03 + remote.level * 0.04;
       targetScaleY = 0.99;
@@ -1525,6 +1629,7 @@
       targetGlow = 1.18 + remote.level * 0.45;
       targetSpeakPulse = 0.55 + remote.level * 0.45;
       targetCheekGlow = 0.55 + remote.level * 0.45;
+      targetTilt = Math.sin(now * 0.0035) * 0.022;
     }
 
     anim.eyeScaleX = lerp(anim.eyeScaleX, targetScaleX, dt * 8);
@@ -1539,6 +1644,7 @@
     anim.thinkPulse = lerp(anim.thinkPulse, targetThinkPulse, dt * 7);
     anim.speakPulse = lerp(anim.speakPulse, targetSpeakPulse, dt * 10);
     anim.cheekGlow = lerp(anim.cheekGlow, targetCheekGlow, dt * 6);
+    anim.tilt = lerp(anim.tilt, targetTilt, dt * 5);
   }
 
   function drawAmbientAura(cx, cy, baseScale, now) {
@@ -1854,6 +1960,11 @@
     drawRipples(centerX, centerY, baseScale);
     drawSideArcs(centerX, centerY, baseScale, now);
 
+    ctx.save();
+    ctx.translate(centerX, centerY);
+    ctx.rotate(anim.tilt);
+    ctx.translate(-centerX, -centerY);
+
     const eyeW = 108 * baseScale * anim.eyeScaleX;
     const eyeH = 132 * baseScale * anim.eyeScaleY;
     const eyeRadius = 44 * baseScale;
@@ -1894,6 +2005,8 @@
     const mouthY = h / 2 + 108 * baseScale + anim.gazeY * 0.35 * baseScale;
     drawMouth(mouthX, mouthY, baseScale);
 
+    ctx.restore();
+
     drawListeningIndicator(w / 2, mouthY + 46 * baseScale, baseScale, now);
     drawThinkingDots(w / 2, mouthY + 42 * baseScale, baseScale, now);
 
@@ -1909,6 +2022,7 @@
     if (pendingGreetingAudio && remote.audioMode === "browser") {
       const pending = pendingGreetingAudio;
       pendingGreetingAudio = null;
+      suppressNextClickUntil = performance.now() + 450;
       playBrowserAudio(pending.audioB64, pending.turnId, false, pending.text);
     } else {
       syncWakeWordState();
