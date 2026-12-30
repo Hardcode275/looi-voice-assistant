@@ -84,6 +84,20 @@
   })();
   let currentEmotion = "neutral";
   let emotionUntil = 0;
+  let activeMotion = null; // { kind: "nod" | "shake" | "idea" | "celebrate", startedAt, durationMs }
+  let prevRemoteState = "idle";
+  let pointerNormX = 0;
+  let pointerNormY = 0;
+  let pointerFollowUntil = 0;
+  let lastInteractionAt = performance.now();
+  let wasSleepy = false;
+  let petLastX = 0;
+  let petLastDir = 0;
+  let petSwipes = 0;
+  let petWindowStart = 0;
+  let petCooldownUntil = 0;
+  const SLEEP_IDLE_MS = 120000;
+  const confettiParticles = [];
   let activeTimer = null;
   let pendingTasksCount = 0;
 
@@ -167,6 +181,10 @@
             method: "PATCH",
             body: JSON.stringify({ status: cb.checked ? "done" : "pending" }),
           });
+          if (cb.checked) {
+            setEmotionHint("laugh", 3600);
+            triggerMotion("celebrate");
+          }
           await refreshHoyData();
         } catch (_) {}
       });
@@ -217,6 +235,8 @@
       checkBtn.addEventListener("click", async () => {
         try {
           await apiJson(`/api/habits/${h.id}/checkin`, { method: "POST" });
+          setEmotionHint("laugh", 3600);
+          triggerMotion("celebrate");
           await refreshHoyData();
         } catch (_) {}
       });
@@ -274,6 +294,47 @@
     syncCaptionsUi();
   }
 
+  function spawnConfettiBurst(count = 26) {
+    const palette = ["#00e5ff", "#28ffd6", "#8cff66", "#ffd166", "#ff66b2"];
+    for (let i = 0; i < count; i++) {
+      if (confettiParticles.length >= 64) confettiParticles.shift();
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35;
+      const speed = 110 + Math.random() * 190;
+      confettiParticles.push({
+        x: (Math.random() - 0.5) * 40,
+        y: -25 + (Math.random() - 0.5) * 20,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 95,
+        size: 3.5 + Math.random() * 4.5,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 10,
+        color: palette[i % palette.length],
+        life: 0,
+        maxLife: 1.35 + Math.random() * 0.75,
+      });
+    }
+  }
+
+  function triggerMotion(kind, durationMs = 0) {
+    const now = performance.now();
+    const defaults = { nod: 650, shake: 620, idea: 780, celebrate: 2200 };
+    const dur = durationMs || defaults[kind] || 650;
+    activeMotion = { kind, startedAt: now, durationMs: dur };
+    if (kind === "celebrate") {
+      spawnConfettiBurst(28);
+    }
+  }
+
+  function markUserInteraction(fromWakeOrInput = true) {
+    const now = performance.now();
+    if (fromWakeOrInput && wasSleepy) {
+      wasSleepy = false;
+      triggerMotion("idea", 820);
+      setEmotionHint("surprised", 900);
+    }
+    lastInteractionAt = now;
+  }
+
   function setEmotionHint(emotion, durationMs = 7500) {
     const allowed = new Set([
       "happy", "laugh", "neutral", "curious", "surprised", "shock",
@@ -281,6 +342,14 @@
     ]);
     currentEmotion = allowed.has(emotion) ? emotion : "neutral";
     emotionUntil = performance.now() + durationMs;
+    lastInteractionAt = performance.now();
+    if (currentEmotion === "happy" || currentEmotion === "confident") {
+      triggerMotion("nod");
+    } else if (currentEmotion === "laugh") {
+      triggerMotion("nod", 720);
+    } else if (currentEmotion === "oops" || currentEmotion === "angry") {
+      triggerMotion("shake");
+    }
   }
 
   function triggerIdleToy(kind) {
@@ -374,8 +443,12 @@
     tilt: 0,
     lidTop: 0,
     lidSlant: 0,
-    crescent: 0,
+    crescentL: 0,
+    crescentR: 0,
     eyeAsym: 0,
+    motionX: 0,
+    motionY: 0,
+    sleepy: 0,
   };
 
   let idleToy = null; // { kind: "fly" | "ball", startedAt, durationMs }
@@ -1700,7 +1773,9 @@
           applyProductivitySync(null, msg.pending_tasks_count);
           playWakeChime();
           spawnRipple(1.4);
-          setEmotionHint("happy");
+          markUserInteraction(true);
+          setEmotionHint("laugh", 5500);
+          triggerMotion("celebrate");
           if (msg.text) {
             showCaptions("", msg.text);
             remote.statusText = msg.text;
@@ -1709,18 +1784,21 @@
           return;
         }
         if (msg.type === "wake_detected") {
+          markUserInteraction(true);
           if (currentUser && !isRecording && !isPlayingAudio && !isDecodingAudio && remote.state === "idle") {
             triggerWakeActivation();
           }
           return;
         }
         if (msg.type === "turn_meta") {
+          markUserInteraction(true);
           if (msg.usage) applyUsageBadge(msg.usage);
           if (msg.emotion) setEmotionHint(msg.emotion);
           showCaptions(msg.user_text || "", msg.text || "");
           return;
         }
         if (msg.type === "speak_audio" && msg.audio_b64) {
+          markUserInteraction(true);
           if (msg.usage) applyUsageBadge(msg.usage);
           if (msg.emotion) setEmotionHint(msg.emotion);
           showCaptions(msg.user_text || "", msg.text || "");
@@ -1739,6 +1817,7 @@
           return;
         }
         if (msg.state && msg.state !== remote.state) {
+          if (msg.state !== "idle") markUserInteraction(true);
           remote.state = msg.state;
           spawnRipple(1.2);
         }
@@ -1977,8 +2056,33 @@
   }
 
   function updateOrganicTimers(now, dt) {
+    if (remote.state !== prevRemoteState) {
+      if (prevRemoteState === "thinking" && remote.state === "speaking") {
+        triggerMotion("idea", 820);
+      }
+      if (remote.state !== "idle") {
+        markUserInteraction(true);
+      }
+      prevRemoteState = remote.state;
+    }
+
+    const overlaysClosed =
+      currentUser &&
+      authOverlay.classList.contains("hidden") &&
+      profileOverlay.classList.contains("hidden") &&
+      (!hoyOverlay || hoyOverlay.classList.contains("hidden")) &&
+      (!gesturesOverlay || gesturesOverlay.classList.contains("hidden"));
+
     // Parpadeo natural aleatorio y guiño simpático ocasional en reposo
-    if (blinkPhase === 0 && now >= nextBlinkAt) {
+    const sleepyNow =
+      remote.state === "idle" &&
+      overlaysClosed &&
+      !idleToy &&
+      now >= emotionUntil &&
+      now - lastInteractionAt >= SLEEP_IDLE_MS;
+    if (sleepyNow) wasSleepy = true;
+
+    if (blinkPhase === 0 && now >= nextBlinkAt && !sleepyNow) {
       blinkPhase = 0.001;
       blinkMode = remote.state === "idle" && Math.random() < 0.14 ? "wink_right" : "both";
       doubleBlinkQueued = blinkMode === "both" && Math.random() < 0.22;
@@ -2004,16 +2108,9 @@
     }
 
     // Distracciones breves en reposo (mosca pixel o pelota) sin interrumpir tareas ni voz
-    if (
-      remote.state !== "idle" ||
-      !currentUser ||
-      !authOverlay.classList.contains("hidden") ||
-      !profileOverlay.classList.contains("hidden") ||
-      (hoyOverlay && !hoyOverlay.classList.contains("hidden")) ||
-      (gesturesOverlay && !gesturesOverlay.classList.contains("hidden"))
-    ) {
+    if (remote.state !== "idle" || !overlaysClosed) {
       idleToy = null;
-    } else if (!idleToy && now >= nextDistractionAt && now >= emotionUntil) {
+    } else if (!idleToy && !sleepyNow && now >= nextDistractionAt && now >= emotionUntil) {
       triggerIdleToy(Math.random() < 0.55 ? "fly" : "ball");
     }
 
@@ -2067,22 +2164,26 @@
   function applyExpressionOverrides(t, now) {
     if (now >= emotionUntil) return;
     if (currentEmotion === "happy") {
-      t.crescent = 1.0;
+      t.crescentL = 1.0;
+      t.crescentR = 1.0;
       t.cheekGlow = Math.max(t.cheekGlow, 0.55);
       t.mouthSmile = Math.max(t.mouthSmile, 0.62);
     } else if (currentEmotion === "laugh") {
-      t.crescent = 1.0;
+      t.crescentL = 1.0;
+      t.crescentR = 1.0;
       t.cheekGlow = Math.max(t.cheekGlow, 0.85);
       t.mouthOpen = Math.max(t.mouthOpen, 0.34);
       t.mouthSmile = 0.72;
       t.gazeY -= Math.abs(Math.sin(now * 0.016)) * 5;
     } else if (currentEmotion === "complicit") {
-      t.lidTop = 0.50;
-      t.lidSlant = 0.22;
-      t.eyeAsym = -0.14;
-      t.gazeX = 10;
-      t.tilt = -0.075;
-      t.mouthSmile = Math.max(t.mouthSmile, 0.48);
+      // Guiño real asimétrico: ojo izquierdo pícaro entrecerrado y ojo derecho en arco cómplice
+      t.lidTop = 0.36;
+      t.lidSlant = 0.18;
+      t.crescentR = 0.96;
+      t.eyeAsym = -0.10;
+      t.gazeX = 12;
+      t.tilt = -0.08;
+      t.mouthSmile = Math.max(t.mouthSmile, 0.52);
     } else if (currentEmotion === "confident") {
       t.lidTop = 0.28;
       t.lidSlant = 0.44;
@@ -2098,7 +2199,8 @@
       t.tilt = 0.04;
     } else if (currentEmotion === "shy") {
       t.lidTop = 0.42;
-      t.crescent = 0.32;
+      t.crescentL = 0.32;
+      t.crescentR = 0.32;
       t.mouthSmile = 0.26;
       t.tilt = 0.08;
     } else if (currentEmotion === "curious") {
@@ -2137,6 +2239,61 @@
     }
   }
 
+  function resolveFacePalette(now) {
+    const activeExpr = now < emotionUntil ? currentEmotion : "";
+    if (activeMotion && activeMotion.kind === "celebrate") {
+      return { eyeColor: "#28ffd6", auraRgb: "40, 255, 214" };
+    }
+    if (activeExpr === "laugh" || activeExpr === "happy") {
+      return { eyeColor: "#1effd8", auraRgb: "30, 255, 216" };
+    }
+    if (activeExpr === "confident") {
+      return { eyeColor: "#5cf0ff", auraRgb: "92, 240, 255" };
+    }
+    if (activeExpr === "angry") {
+      return { eyeColor: "#2ee0ff", auraRgb: "255, 78, 108" };
+    }
+    if (activeExpr === "shy") {
+      return { eyeColor: "#2be8ff", auraRgb: "255, 105, 175" };
+    }
+    if (activeExpr === "sad") {
+      return { eyeColor: "#1db4ff", auraRgb: "29, 180, 255" };
+    }
+    return { eyeColor: CYAN, auraRgb: "0, 229, 255" };
+  }
+
+  function applyActiveMotion(t, now) {
+    if (!activeMotion) return;
+    const elapsed = now - activeMotion.startedAt;
+    if (elapsed >= activeMotion.durationMs) {
+      activeMotion = null;
+      return;
+    }
+    const p = elapsed / activeMotion.durationMs;
+    const env = Math.sin(p * Math.PI);
+    if (activeMotion.kind === "nod") {
+      const wave = Math.sin(p * Math.PI * 4);
+      t.motionY += wave * 12 * env;
+      t.tilt += wave * 0.035 * env;
+      t.scaleY += Math.max(0, -wave) * 0.05 * env;
+    } else if (activeMotion.kind === "shake") {
+      const wave = Math.sin(p * Math.PI * 6);
+      t.motionX += wave * 15 * (1 - p);
+      t.tilt += wave * 0.06 * (1 - p);
+    } else if (activeMotion.kind === "idea") {
+      const pop = Math.sin(Math.min(1, p * 2.2) * Math.PI);
+      t.motionY -= pop * 16;
+      t.scaleX *= 1 - pop * 0.07;
+      t.scaleY *= 1 + pop * 0.16;
+      t.glow = Math.max(t.glow, 1.45);
+    } else if (activeMotion.kind === "celebrate") {
+      const hop = Math.abs(Math.sin(p * Math.PI * 4)) * (1 - p * 0.45);
+      t.motionY -= hop * 16;
+      t.tilt += Math.sin(p * Math.PI * 4) * 0.06 * env;
+      t.glow = Math.max(t.glow, 1.38);
+    }
+  }
+
   function updateTargets(now, dt) {
     const t = {
       scaleX: 1.0,
@@ -2154,29 +2311,53 @@
       tilt: 0.0,
       lidTop: 0.0,
       lidSlant: 0.0,
-      crescent: 0.0,
+      crescentL: 0.0,
+      crescentR: 0.0,
       eyeAsym: 0.0,
+      motionX: 0.0,
+      motionY: 0.0,
+      sleepy: 0.0,
     };
 
+    const pointerActive = now < pointerFollowUntil && !idleToy && now >= emotionUntil;
+
     if (remote.state === "idle") {
-      t.gazeX = idleToy ? toyEyeNormX * 30 : idleTargetGazeX;
-      t.gazeY = idleToy ? toyEyeNormY * 18 : idleTargetGazeY;
-      t.mouthSmile = 0.30 + Math.sin(now * 0.0014) * 0.06;
-      t.glow = 0.95 + Math.sin(now * 0.002) * 0.1;
-      t.cheekGlow = 0.22;
-      t.tilt = idleToy ? toyEyeNormX * 0.05 : Math.sin(now * 0.0009) * 0.015;
-      applyExpressionOverrides(t, now);
+      if (wasSleepy && now - lastInteractionAt >= SLEEP_IDLE_MS && !idleToy && now >= emotionUntil) {
+        // Modo sueño / bostezo tras inactividad prolongada
+        const breathe = Math.sin(now * 0.0014);
+        const yawnCycle = Math.sin(now * 0.00075);
+        t.sleepy = 1.0;
+        t.lidTop = 0.56 + breathe * 0.08;
+        t.gazeY = 8 + breathe * 2;
+        t.tilt = 0.055 + breathe * 0.025;
+        t.glow = 0.68 + breathe * 0.06;
+        t.mouthSmile = 0.04;
+        t.mouthOpen = yawnCycle > 0.90 ? (yawnCycle - 0.90) * 2.6 : 0.0;
+        t.cheekGlow = 0.05;
+      } else {
+        t.gazeX = idleToy ? toyEyeNormX * 30 : pointerActive ? pointerNormX * 26 : idleTargetGazeX;
+        t.gazeY = idleToy ? toyEyeNormY * 18 : pointerActive ? pointerNormY * 15 : idleTargetGazeY;
+        t.mouthSmile = 0.30 + Math.sin(now * 0.0014) * 0.06;
+        t.glow = 0.95 + Math.sin(now * 0.002) * 0.1;
+        t.cheekGlow = 0.22;
+        t.tilt = idleToy
+          ? toyEyeNormX * 0.05
+          : pointerActive
+            ? pointerNormX * 0.055
+            : Math.sin(now * 0.0009) * 0.015;
+        applyExpressionOverrides(t, now);
+      }
     } else if (remote.state === "listening") {
-      const boost = remote.level * 0.09;
-      t.scaleX = 1.08 + boost;
-      t.scaleY = 1.14 + boost;
-      t.gazeX = 0;
-      t.gazeY = -4;
-      t.mouthSmile = 0.14;
-      t.glow = 1.25 + remote.level * 0.5;
+      const boost = remote.level * 0.14;
+      t.scaleX = 1.07 + boost;
+      t.scaleY = 1.13 + boost * 1.1;
+      t.gazeX = (pointerActive ? pointerNormX * 10 : Math.sin(now * 0.0022) * 5);
+      t.gazeY = -4 - remote.level * 4;
+      t.mouthSmile = 0.16 + remote.level * 0.14;
+      t.glow = 1.24 + remote.level * 0.55;
       t.listenPulse = 0.65 + remote.level * 0.35;
-      t.cheekGlow = 0.35 + remote.level * 0.25;
-      t.tilt = -0.018;
+      t.cheekGlow = 0.35 + remote.level * 0.3;
+      t.tilt = -0.02 + Math.sin(now * 0.0018) * 0.022 + (remote.level > 0.08 ? 0.032 : 0);
     } else if (remote.state === "thinking") {
       const wave = Math.sin(now * 0.0032);
       t.scaleX = 0.96;
@@ -2189,7 +2370,7 @@
       t.cheekGlow = 0.1;
       t.tilt = wave * 0.032;
     } else if (remote.state === "speaking") {
-      t.scaleX = 1.03 + remote.level * 0.04;
+      t.scaleX = 1.03 + remote.level * 0.05;
       t.scaleY = 0.99;
       t.arch = 0.38 + remote.level * 0.35;
       t.gazeX = Math.sin(now * 0.0024) * 6;
@@ -2205,11 +2386,13 @@
       t.mouthOpen = Math.max(t.mouthOpen, Math.min(1.0, remote.level * 1.18));
     }
 
+    applyActiveMotion(t, now);
+
     anim.eyeScaleX = lerp(anim.eyeScaleX, t.scaleX, dt * 8.5);
     anim.eyeScaleY = lerp(anim.eyeScaleY, t.scaleY, dt * 8.5);
     anim.eyeArch = lerp(anim.eyeArch, t.arch, dt * 8);
-    anim.gazeX = lerp(anim.gazeX, t.gazeX, dt * (idleToy ? 9.0 : 5.5));
-    anim.gazeY = lerp(anim.gazeY, t.gazeY, dt * (idleToy ? 9.0 : 5.5));
+    anim.gazeX = lerp(anim.gazeX, t.gazeX, dt * (idleToy || pointerActive ? 8.5 : 5.5));
+    anim.gazeY = lerp(anim.gazeY, t.gazeY, dt * (idleToy || pointerActive ? 8.5 : 5.5));
     anim.mouthOpen = lerp(anim.mouthOpen, t.mouthOpen, dt * 18);
     anim.mouthSmile = lerp(anim.mouthSmile, t.mouthSmile, dt * 8);
     anim.glow = lerp(anim.glow, t.glow, dt * 8);
@@ -2217,19 +2400,23 @@
     anim.thinkPulse = lerp(anim.thinkPulse, t.thinkPulse, dt * 7);
     anim.speakPulse = lerp(anim.speakPulse, t.speakPulse, dt * 10);
     anim.cheekGlow = lerp(anim.cheekGlow, t.cheekGlow, dt * 6);
-    anim.tilt = lerp(anim.tilt, t.tilt, dt * 6);
+    anim.tilt = lerp(anim.tilt, t.tilt, dt * 7);
     anim.lidTop = lerp(anim.lidTop, t.lidTop, dt * 10);
     anim.lidSlant = lerp(anim.lidSlant, t.lidSlant, dt * 10);
-    anim.crescent = lerp(anim.crescent, t.crescent, dt * 10);
+    anim.crescentL = lerp(anim.crescentL, t.crescentL, dt * 11);
+    anim.crescentR = lerp(anim.crescentR, t.crescentR, dt * 11);
     anim.eyeAsym = lerp(anim.eyeAsym, t.eyeAsym, dt * 9);
+    anim.motionX = lerp(anim.motionX, t.motionX, dt * 14);
+    anim.motionY = lerp(anim.motionY, t.motionY, dt * 14);
+    anim.sleepy = lerp(anim.sleepy, t.sleepy, dt * 4);
   }
 
-  function drawAmbientAura(cx, cy, baseScale, now) {
+  function drawAmbientAura(cx, cy, baseScale, now, palette) {
     const auraR = (310 + remote.level * 52) * baseScale;
     const pulse = 0.13 + Math.sin(now * 0.0022) * 0.025 + (anim.listenPulse + anim.speakPulse) * 0.06;
     const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, auraR);
-    grad.addColorStop(0, `rgba(0, 229, 255, ${pulse})`);
-    grad.addColorStop(0.55, `rgba(0, 229, 255, ${pulse * 0.38})`);
+    grad.addColorStop(0, `rgba(${palette.auraRgb}, ${pulse})`);
+    grad.addColorStop(0.55, `rgba(${palette.auraRgb}, ${pulse * 0.38})`);
     grad.addColorStop(1, "rgba(0, 0, 0, 0)");
 
     ctx.save();
@@ -2241,7 +2428,7 @@
     // Marco visor sutil estilo robot LOOI con rotación suave
     const visorRx = 275 * baseScale;
     const visorRy = 195 * baseScale;
-    ctx.strokeStyle = `rgba(0, 229, 255, ${0.14 + (anim.listenPulse + anim.speakPulse) * 0.16})`;
+    ctx.strokeStyle = `rgba(${palette.auraRgb}, ${0.14 + (anim.listenPulse + anim.speakPulse) * 0.16})`;
     ctx.lineWidth = Math.max(1.2, 1.8 * baseScale);
     ctx.setLineDash([14 * baseScale, 10 * baseScale]);
     ctx.lineDashOffset = -now * 0.015;
@@ -2350,21 +2537,34 @@
     ctx.restore();
   }
 
-  function drawRoundedEye(cx, cy, w, h, radius, blinkAmount, archAmount, glowScale, now, sideSign = -1) {
+  function drawRoundedEye(
+    cx,
+    cy,
+    w,
+    h,
+    radius,
+    blinkAmount,
+    archAmount,
+    glowScale,
+    now,
+    sideSign = -1,
+    crescentAmount = 0,
+    eyeColor = CYAN
+  ) {
     ctx.save();
     ctx.translate(cx, cy);
 
     const effectiveH = Math.max(6, h * (1 - blinkAmount * 0.94));
     const r = Math.min(radius, w / 2, effectiveH / 2);
 
-    ctx.shadowColor = CYAN;
+    ctx.shadowColor = eyeColor;
     ctx.shadowBlur = 32 * glowScale;
 
-    // Modo arco feliz invertido (^ ^) para expresiones Feliz / Risa
-    if (anim.crescent > 0.45 && blinkAmount < 0.5) {
+    // Modo arco feliz invertido (^ ^) o guiño asimétrico
+    if (crescentAmount > 0.45 && blinkAmount < 0.5) {
       const arcW = w * 0.92;
-      const arcH = effectiveH * 0.42 * anim.crescent;
-      ctx.strokeStyle = CYAN;
+      const arcH = effectiveH * 0.42 * crescentAmount;
+      ctx.strokeStyle = eyeColor;
       ctx.lineCap = "round";
       ctx.lineWidth = Math.max(10, w * 0.16);
       ctx.beginPath();
@@ -2380,7 +2580,7 @@
     eyeCtx.clearRect(0, 0, eyeBuf.width, eyeBuf.height);
     eyeCtx.save();
     eyeCtx.translate(210, 210);
-    eyeCtx.fillStyle = CYAN;
+    eyeCtx.fillStyle = eyeColor;
 
     // Forma base del ojo redondeado tipo LOOI
     eyeCtx.beginPath();
@@ -2760,6 +2960,81 @@
     ctx.restore();
   }
 
+  function drawConfettiAndSpark(cx, cy, eyeW, eyeH, baseScale, now, dt) {
+    // Partículas de celebración
+    if (confettiParticles.length > 0) {
+      ctx.save();
+      for (let i = confettiParticles.length - 1; i >= 0; i--) {
+        const p = confettiParticles[i];
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          confettiParticles.splice(i, 1);
+          continue;
+        }
+        p.vy += 260 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.rot += p.vrot * dt;
+        const alpha = Math.max(0, 1 - p.life / p.maxLife);
+        ctx.save();
+        ctx.translate(cx + p.x * baseScale, cy + p.y * baseScale);
+        ctx.rotate(p.rot);
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = p.color;
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur = 10;
+        ctx.fillRect(-p.size * baseScale * 0.6, -p.size * baseScale * 0.35, p.size * baseScale * 1.2, p.size * baseScale * 0.7);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    // Destello "idea" al terminar de pensar o despertar
+    if (activeMotion && activeMotion.kind === "idea") {
+      const p = (now - activeMotion.startedAt) / activeMotion.durationMs;
+      if (p >= 0 && p <= 1) {
+        const alpha = Math.sin(p * Math.PI);
+        const ix = cx;
+        const iy = cy - eyeH * 0.92 - p * 18 * baseScale;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = "#ffe66d";
+        ctx.shadowColor = "#ffe66d";
+        ctx.shadowBlur = 18;
+        ctx.lineWidth = Math.max(2.4, 3.0 * baseScale);
+        ctx.lineCap = "round";
+        for (let k = -2; k <= 2; k++) {
+          const ang = -Math.PI / 2 + k * 0.42;
+          ctx.beginPath();
+          ctx.moveTo(ix + Math.cos(ang) * 8 * baseScale, iy + Math.sin(ang) * 8 * baseScale);
+          ctx.lineTo(ix + Math.cos(ang) * 20 * baseScale, iy + Math.sin(ang) * 20 * baseScale);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    // Letras flotantes Zzz en modo sueño
+    if (anim.sleepy > 0.2) {
+      ctx.save();
+      ctx.fillStyle = "#7cecff";
+      ctx.shadowColor = CYAN;
+      ctx.shadowBlur = 12;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let i = 0; i < 3; i++) {
+        const cycle = ((now * 0.00045 + i * 0.33) % 1);
+        const zx = cx + (150 + i * 16 + Math.sin(cycle * 6) * 8) * baseScale;
+        const zy = cy - (35 + cycle * 95) * baseScale;
+        const alpha = anim.sleepy * Math.sin(cycle * Math.PI) * 0.85;
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.font = `700 ${Math.round((16 + i * 4) * baseScale)}px system-ui, sans-serif`;
+        ctx.fillText("Z", zx, zy);
+      }
+      ctx.restore();
+    }
+  }
+
   function render(now) {
     const dt = Math.min(0.05, (now - lastTime) / 1000);
     lastTime = now;
@@ -2769,6 +3044,7 @@
 
     const w = window.innerWidth;
     const h = window.innerHeight;
+    const palette = resolveFacePalette(now);
 
     // Fondo negro puro (#000000)
     ctx.fillStyle = BG;
@@ -2780,13 +3056,13 @@
     const centerX = w / 2;
     const centerY = h / 2 - 12 * baseScale;
 
-    drawAmbientAura(centerX, centerY, baseScale, now);
+    drawAmbientAura(centerX, centerY, baseScale, now, palette);
     drawParticles(centerX, centerY, baseScale, now, dt);
     drawRipples(centerX, centerY, baseScale);
     drawSideArcs(centerX, centerY, baseScale, now);
 
     ctx.save();
-    ctx.translate(centerX, centerY);
+    ctx.translate(centerX + anim.motionX * baseScale, centerY + anim.motionY * baseScale);
     ctx.rotate(anim.tilt);
     ctx.translate(-centerX, -centerY);
 
@@ -2810,7 +3086,9 @@
       anim.eyeArch,
       anim.glow,
       now,
-      -1
+      -1,
+      anim.crescentL,
+      palette.eyeColor
     );
 
     drawRoundedEye(
@@ -2823,7 +3101,9 @@
       anim.eyeArch,
       anim.glow,
       now,
-      1
+      1,
+      anim.crescentR,
+      palette.eyeColor
     );
 
     drawCheekAccents(leftEyeX, rightEyeX, faceCenterY, baseScale);
@@ -2835,6 +3115,7 @@
 
     ctx.restore();
 
+    drawConfettiAndSpark(centerX, centerY, eyeW, eyeH, baseScale, now, dt);
     drawIdleToy(w, h, baseScale, now);
     drawListeningIndicator(w / 2, mouthY + 46 * baseScale, baseScale, now);
     drawThinkingDots(w / 2, mouthY + 42 * baseScale, baseScale, now);
@@ -2842,8 +3123,54 @@
     requestAnimationFrame(render);
   }
 
+  window.addEventListener("pointermove", (event) => {
+    if (
+      !currentUser ||
+      !authOverlay.classList.contains("hidden") ||
+      !profileOverlay.classList.contains("hidden") ||
+      (hoyOverlay && !hoyOverlay.classList.contains("hidden")) ||
+      (gesturesOverlay && !gesturesOverlay.classList.contains("hidden"))
+    ) {
+      return;
+    }
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    pointerNormX = Math.max(-1, Math.min(1, (event.clientX - w / 2) / (w * 0.35)));
+    pointerNormY = Math.max(-1, Math.min(1, (event.clientY - h / 2) / (h * 0.35)));
+    const now = performance.now();
+    pointerFollowUntil = now + 4200;
+    markUserInteraction(true);
+
+    // Caricia rápida horizontal en zona superior de ojos -> reacción tierna (sin interferir con clics)
+    const inEyeZone = Math.abs(event.clientX - w / 2) < w * 0.28 && event.clientY > h * 0.18 && event.clientY < h * 0.62;
+    if (inEyeZone && remote.state === "idle" && now >= petCooldownUntil) {
+      const dx = event.clientX - petLastX;
+      if (Math.abs(dx) > 14) {
+        const dir = dx > 0 ? 1 : -1;
+        if (now - petWindowStart > 900) {
+          petWindowStart = now;
+          petSwipes = 0;
+        }
+        if (dir !== petLastDir) {
+          petSwipes += 1;
+          petLastDir = dir;
+        }
+        petLastX = event.clientX;
+        if (petSwipes >= 4) {
+          petSwipes = 0;
+          petCooldownUntil = now + 4500;
+          idleToy = null;
+          setEmotionHint("shy", 3200);
+          triggerMotion("nod", 600);
+          spawnRipple(1.1);
+        }
+      }
+    }
+  });
+
   window.addEventListener("pointerdown", () => {
     if (!currentUser) return;
+    markUserInteraction(true);
     unlockAudioContext();
     if (wakeNeedsPermission && wakeEnabled) {
       wakeNeedsPermission = false;
