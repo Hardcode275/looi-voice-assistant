@@ -363,44 +363,72 @@ def _parse_structured_reply(raw_text: str) -> tuple[str, str, Optional[dict[str,
     return _clean_for_speech(candidate), "neutral", None
 
 
-def _infer_natural_emotion(user_text: str, reply_text: str, model_emotion: str) -> str:
-    """Refuerza la expresividad natural cuando Gemini devuelve neutro/genérico."""
-    if model_emotion not in ("neutral", "happy"):
-        return model_emotion
+def _has_any_word(text: str, words: tuple[str, ...]) -> bool:
+    return any(re.search(rf"\b{w}\b", text) for w in words)
 
+
+def _infer_natural_emotion(user_text: str, reply_text: str, model_emotion: str) -> str:
+    """Valida que la emoción sea coherente con el diálogo y evita gestos extremos fuera de lugar."""
     u = _normalize_query(user_text)
     r = _normalize_query(reply_text)
     combined = f"{u} {r}"
 
-    if any(w in combined for w in ("te quiero", "me encantas", "te amo", "hermoso", "adoro", "corazon", "amor")):
-        return "love"
-    if any(w in combined for w in ("increible", "asombroso", "emoción", "emocionante", "super", "espectacular", "estrella", "fantastico")):
-        return "starry"
-    if any(w in combined for w in ("mareado", "enredo", "confuso", "confundido", "me perdi", "complicadisimo", "vueltas")):
-        return "dizzy"
-    if any(w in combined for w in ("buenas noches", "tengo sueno", "cansado", "dormir", "descansa", "bostezo")):
-        return "sleepy"
-    if any(w in combined for w in ("en serio?", "seguro?", "hmm", "dudo", "raro", "sospechoso", "tal vez")):
-        return "skeptical"
-    if any(w in combined for w in ("pan comido", "todo bien", "facil", "genial", "que pro", "relajate")):
-        return "cool"
-    if any(w in combined for w in ("jajaja", "hehe", "jiji", "chiste", "gracioso", "divertido", "excelente", "felicidades")):
-        return "laugh"
-    if any(w in combined for w in ("ups", "perdon", "disculpa", "lo siento", "error", "olvide", "vaya")):
-        return "oops"
-    if any(w in combined for w in ("guapo", "inteligente", "eres el mejor", "lindo", "gracias", "halago", "apena")):
-        return "shy"
-    if any(w in combined for w in ("no puede ser", "impactante", "cuidado", "wow")):
-        return "shock" if "no puede ser" in combined or "wow" in combined else "surprised"
-    if any(w in combined for w in ("triste", "mal dia", "lamento", "que pena", "duro", "extrano", "solo")):
-        return "sad"
-    if any(w in combined for w in ("enoj", "molest", "odio", "terrible", "injusto", "harto")):
-        return "angry"
-    if any(w in combined for w in ("secreto", "entre nos", "truco", "guiño", "picaro", "complice")):
-        return "complicit"
-    if "?" in reply_text or any(w in combined for w in ("interesante", "depende", "por que", "como funciona", "sabias que")):
+    # 1. Pistas fuertes por palabras completas (no subcadenas)
+    cue_emotion: Optional[str] = None
+    if _has_any_word(combined, ("te quiero", "te amo", "me encantas", "te adoro", "carino")):
+        cue_emotion = "love"
+    elif _has_any_word(combined, ("jajaja", "jaja", "hehe", "jiji", "chiste", "divertido", "felicidades")):
+        cue_emotion = "laugh"
+    elif _has_any_word(combined, ("ups", "perdon", "disculpa", "lo siento", "me equivoque", "olvide")):
+        cue_emotion = "oops"
+    elif _has_any_word(combined, ("buenas noches", "tengo sueno", "a dormir", "descansa", "bostezo")):
+        cue_emotion = "sleepy"
+    elif _has_any_word(combined, ("mareado", "que enredo", "me perdi", "confundido")):
+        cue_emotion = "dizzy"
+    elif _has_any_word(combined, ("triste", "mal dia", "que pena", "lamento mucho", "desanimado")):
+        cue_emotion = "sad"
+    elif _has_any_word(combined, ("enojado", "molesto", "que rabia", "indignado", "harto")):
+        cue_emotion = "angry"
+    elif _has_any_word(u, ("guapo", "inteligente", "eres el mejor", "lindo", "genio", "increible eres")):
+        cue_emotion = "shy"
+    elif _has_any_word(combined, ("no puede ser", "impactante", "asombroso", "wow", "increible")):
+        cue_emotion = "surprised"
+    elif _has_any_word(combined, ("entre nos", "secreto", "complice", "truco")):
+        cue_emotion = "complicit"
+    elif _has_any_word(combined, ("hmm", "dudo", "en serio", "sospechoso")):
+        cue_emotion = "skeptical"
+
+    # 2. Si el modelo eligió una emoción intensa sin motivo real en el diálogo, la suavizamos
+    extreme_emotions = {
+        "love",
+        "shock",
+        "surprised",
+        "shy",
+        "angry",
+        "sad",
+        "dizzy",
+        "sleepy",
+        "laugh",
+        "starry",
+        "skeptical",
+        "complicit",
+        "oops",
+    }
+    if model_emotion in extreme_emotions and cue_emotion is None:
+        if "?" in reply_text:
+            return "curious"
+        if "!" in reply_text:
+            return "happy"
+        return "neutral"
+
+    if model_emotion not in ("neutral", "happy"):
+        return model_emotion
+
+    if cue_emotion is not None:
+        return cue_emotion
+    if "?" in reply_text:
         return "curious"
-    if any(w in combined for w in ("claro", "por supuesto", "seguro", "anotado", "listo", "lograr", "animo")):
+    if _has_any_word(r, ("listo", "claro", "anotado", "por supuesto", "perfecto")):
         return "confident"
     return model_emotion
 
@@ -535,7 +563,10 @@ class GeminiAssistant:
             blocks.append(extra_context)
         if json_mode:
             blocks.append(
-                "Elige 'emocion' acorde al tono (evita 'neutral' si aplica). "
+                "Elige 'emocion' coherente con el mensaje: usa 'neutral' o 'happy' en respuestas normales, "
+                "'curious' si preguntas o explicas algo intrigante, 'confident'/'cool' al confirmar tareas, y reserva "
+                "'love','starry','laugh','shy','oops','surprised','shock','skeptical','dizzy','sleepy','sad','angry' "
+                "SOLO cuando el contexto realmente lo exprese. "
                 'Responde SOLO JSON válido sin markdown: '
                 '{"texto":"<1-2 oraciones cortas para voz>",'
                 '"emocion":"happy|laugh|love|starry|cool|neutral|curious|skeptical|surprised|shock|shy|complicit|confident|oops|dizzy|sleepy|angry|sad|thinking",'
