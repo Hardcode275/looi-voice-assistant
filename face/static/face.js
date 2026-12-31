@@ -488,6 +488,7 @@
   const SILENCE_THRESHOLD = 0.014;
   const SILENCE_DURATION_MS = 1000;
   const NO_SPEECH_TIMEOUT_MS = 5500;
+  const FOLLOWUP_NO_SPEECH_TIMEOUT_MS = 8500;
   const MAX_RECORD_MS = 14000;
 
   let audioCtx = null;
@@ -503,6 +504,8 @@
   let activeMuteGain = null;
   let activeMicSource = null;
   let recordTimeoutId = null;
+  let followupMicTimerId = null;
+  let currentRecordFollowup = false;
   let levelRafId = null;
   let recordedChunks = [];
   let preRollChunks = [];
@@ -604,6 +607,13 @@
     return bytes.buffer;
   }
 
+  function clearFollowupMicTimer() {
+    if (followupMicTimerId !== null) {
+      clearTimeout(followupMicTimerId);
+      followupMicTimerId = null;
+    }
+  }
+
   function cleanupRecorderNodes() {
     clearTimeout(recordTimeoutId);
     recordTimeoutId = null;
@@ -632,12 +642,14 @@
       preRollChunks = [];
       remote.state = "idle";
       remote.level = 0;
-      remote.statusText = cancelOnly
-        ? "Pulsa Espacio o toca para hablar"
+      remote.statusText = (cancelOnly || currentRecordFollowup)
+        ? "Di 'Hola Chuzy' o pulsa Espacio para hablar"
         : "No te escuché bien. Pulsa Espacio para intentar de nuevo";
+      currentRecordFollowup = false;
       updateHud();
       return;
     }
+    currentRecordFollowup = false;
 
     const pcmB64 = int16ArrayToBase64(recordedChunks);
     recordedChunks = [];
@@ -1011,8 +1023,15 @@
     }
   }
 
-  async function startBrowserRecording() {
+  async function startBrowserRecording(options = {}) {
+    clearFollowupMicTimer();
     if (isRecording || isPlayingAudio) return;
+    const isFollowup = Boolean(options && options.isFollowup);
+    const noSpeechTimeoutMs = Number(
+      (options && options.noSpeechTimeoutMs) ||
+        (isFollowup ? FOLLOWUP_NO_SPEECH_TIMEOUT_MS : NO_SPEECH_TIMEOUT_MS)
+    );
+    currentRecordFollowup = isFollowup;
     stopWakeWordListener();
     wakeNeedsPermission = false;
     try {
@@ -1042,7 +1061,11 @@
 
       remote.state = "listening";
       remote.level = 0;
-      remote.statusText = "Escuchando... habla y haz una pausa al terminar";
+      remote.statusText =
+        (options && options.statusText) ||
+        (isFollowup
+          ? "Te escucho... responde a la pregunta"
+          : "Escuchando... habla y haz una pausa al terminar");
       updateHud();
       spawnRipple(1.2);
 
@@ -1081,7 +1104,7 @@
             lastSpeechAt = now;
             recordedChunks.push(...preRollChunks);
             preRollChunks = [];
-          } else if (now - startedAt >= NO_SPEECH_TIMEOUT_MS) {
+          } else if (now - startedAt >= noSpeechTimeoutMs) {
             stopBrowserRecording(false);
           }
         } else {
@@ -1123,6 +1146,7 @@
   }
 
   function stopBrowserPlayback(notifyServer = true, resetIdle = true) {
+    clearFollowupMicTimer();
     playbackGeneration++;
     isDecodingAudio = false;
     cancelAnimationFrame(levelRafId);
@@ -1152,7 +1176,13 @@
     }
   }
 
-  async function playBrowserAudio(audioB64, turnId = null, isGreeting = false, greetingText = "") {
+  async function playBrowserAudio(
+    audioB64,
+    turnId = null,
+    isGreeting = false,
+    greetingText = "",
+    expectFollowup = false
+  ) {
     if (turnId && turnId === lastPlayedTurnId) {
       return;
     }
@@ -1225,9 +1255,44 @@
         wakeCooldownUntil = Math.max(wakeCooldownUntil, performance.now() + 900);
         remote.level = 0;
         remote.state = "idle";
-        remote.statusText = "Di 'Hola Chuzy' o pulsa Espacio para hablar";
+        const canAutoFollowup =
+          Boolean(expectFollowup) &&
+          !isGreeting &&
+          Boolean(currentUser) &&
+          remote.audioMode === "browser" &&
+          authOverlay.classList.contains("hidden") &&
+          profileOverlay.classList.contains("hidden") &&
+          (!hoyOverlay || hoyOverlay.classList.contains("hidden")) &&
+          (!gesturesOverlay || gesturesOverlay.classList.contains("hidden"));
+
+        remote.statusText = canAutoFollowup
+          ? "Te escucho... responde a la pregunta"
+          : "Di 'Hola Chuzy' o pulsa Espacio para hablar";
         updateHud();
         sendAction("speech_ended");
+
+        if (canAutoFollowup) {
+          clearFollowupMicTimer();
+          followupMicTimerId = setTimeout(() => {
+            followupMicTimerId = null;
+            const modalsClosed =
+              authOverlay.classList.contains("hidden") &&
+              profileOverlay.classList.contains("hidden") &&
+              (!hoyOverlay || hoyOverlay.classList.contains("hidden")) &&
+              (!gesturesOverlay || gesturesOverlay.classList.contains("hidden"));
+            if (
+              currentUser &&
+              modalsClosed &&
+              remote.audioMode === "browser" &&
+              !isRecording &&
+              !isPlayingAudio &&
+              !isDecodingAudio &&
+              remote.state === "idle"
+            ) {
+              startBrowserRecording({ isFollowup: true });
+            }
+          }, 340);
+        }
       };
 
       source.start(0);
@@ -1806,7 +1871,8 @@
             msg.audio_b64,
             msg.turn_id || null,
             Boolean(msg.is_greeting),
-            msg.text || ""
+            msg.text || "",
+            Boolean(msg.expect_followup)
           );
           return;
         }
@@ -1865,6 +1931,8 @@
 
   function forceStopAndReset(statusMsg = "Proceso detenido. Pulsa Espacio o toca para hablar") {
     clearThinkingWatchdog();
+    clearFollowupMicTimer();
+    currentRecordFollowup = false;
     pendingGreetingAudio = null;
     if (isRecording) {
       isRecording = false;

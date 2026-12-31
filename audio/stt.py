@@ -71,6 +71,7 @@ class SpeechRecognizer:
         self,
         stop_event: threading.Event,
         on_level: Optional[Callable[[float], None]] = None,
+        no_speech_timeout: float = 5.5,
     ) -> bytes:
         block_duration = 0.05  # 50 ms por bloque
         block_size = int(self.sample_rate * block_duration)
@@ -82,7 +83,7 @@ class SpeechRecognizer:
         recorded_chunks: list[np.ndarray] = []
         speech_started = False
         silent_blocks = 0
-        no_speech_blocks_limit = int(5.5 / block_duration)
+        no_speech_blocks_limit = max(1, int(no_speech_timeout / block_duration))
         noise_floor = self.silence_threshold * 0.6
         speech_peak = 0.0
 
@@ -179,6 +180,7 @@ class SpeechRecognizer:
         self,
         stop_event: threading.Event,
         on_level: Optional[Callable[[float], None]] = None,
+        no_speech_timeout: float = 5.5,
     ) -> str:
         """Graba voz hasta detectar silencio o parada manual y devuelve el texto."""
         loop = asyncio.get_running_loop()
@@ -191,6 +193,7 @@ class SpeechRecognizer:
             self._record_until_silence,
             stop_event,
             safe_level if on_level is not None else None,
+            no_speech_timeout,
         )
 
         return await self.transcribe_pcm(pcm_bytes, self.sample_rate)

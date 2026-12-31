@@ -516,6 +516,17 @@ class AssistantOrchestrator:
             )
 
     @staticmethod
+    def _reply_expects_followup(text: str) -> bool:
+        """Indica si Chuzy cerró su respuesta con una pregunta para mantener el micrófono abierto."""
+        cleaned = (text or "").strip().rstrip('"\'”»)')
+        if not cleaned:
+            return False
+        if cleaned.endswith("?"):
+            return True
+        last_clause = cleaned.split(".")[-1].split("!")[-1]
+        return "?" in last_clause
+
+    @staticmethod
     def _format_hud_error(exc: Exception) -> str:
         detail = str(exc).strip()
         if "503" in detail or "UNAVAILABLE" in detail:
@@ -872,6 +883,7 @@ class AssistantOrchestrator:
                     "user_text": user_text,
                     "emotion": reply_obj.emocion,
                     "source": reply_obj.source,
+                    "expect_followup": self._reply_expects_followup(reply_obj.texto),
                     "usage": {
                         "used_today": usage["used_today"],
                         "limit_today": usage["limit_today"],
@@ -908,65 +920,88 @@ class AssistantOrchestrator:
         level_cb = self._make_level_callback(session)
         try:
             async with self._local_audio_lock:
-                await self.hub.set_state(
-                    cid,
-                    "listening",
-                    0.0,
-                    "Escuchando... habla ahora (o Espacio para enviar)",
-                )
-                user_text = await self.stt.listen_and_transcribe(
-                    stop_event=session.stop_event,
-                    on_level=level_cb,
-                )
+                for turn_idx in range(6):
+                    is_followup = turn_idx > 0
+                    listen_prompt = (
+                        "Te escucho... responde a la pregunta"
+                        if is_followup
+                        else "Escuchando... habla ahora (o Espacio para enviar)"
+                    )
+                    await self.hub.set_state(
+                        cid,
+                        "listening",
+                        0.0,
+                        listen_prompt,
+                    )
+                    user_text = await self.stt.listen_and_transcribe(
+                        stop_event=session.stop_event,
+                        on_level=level_cb,
+                        no_speech_timeout=8.5 if is_followup else 5.5,
+                    )
 
-                if not user_text.strip():
+                    if not user_text.strip():
+                        await self.hub.set_state(
+                            cid,
+                            "idle",
+                            0.0,
+                            (
+                                "Di 'Hola Chuzy' o pulsa Espacio para hablar"
+                                if is_followup
+                                else "No te escuché bien. Pulsa Espacio para intentar de nuevo"
+                            ),
+                        )
+                        return
+
+                    print(f"\n[{user.username}]: {user_text}")
+                    await self.hub.set_state(cid, "thinking", 0.0, "Pensando...")
+
+                    reply_obj, usage = await self.process_text_turn(user, session.llm, user_text)
+                    print(
+                        f"[Chuzy ({reply_obj.source}/{reply_obj.emocion}) -> {user.username}]: {reply_obj.texto}"
+                    )
+
+                    await self.hub.send_event(
+                        cid,
+                        {
+                            "type": "turn_meta",
+                            "user_text": user_text,
+                            "text": reply_obj.texto,
+                            "emotion": reply_obj.emocion,
+                            "source": reply_obj.source,
+                            "usage": {
+                                "used_today": usage["used_today"],
+                                "limit_today": usage["limit_today"],
+                            },
+                        },
+                    )
+
+                    session.stop_event.clear()
+                    await self.hub.set_state(cid, "speaking", 0.0, "Hablando...")
+                    await session.tts.speak(
+                        reply_obj.texto,
+                        stop_event=session.stop_event,
+                        on_level=level_cb,
+                    )
+                    if not session.tts.last_from_cache and reply_obj.texto:
+                        self.store.record_usage(user.id, tts_chars=len(reply_obj.texto))
+
+                    if (
+                        not session.stop_event.is_set()
+                        and self._reply_expects_followup(reply_obj.texto)
+                        and turn_idx < 5
+                    ):
+                        session.stop_event.clear()
+                        await asyncio.sleep(0.35)
+                        if not session.stop_event.is_set():
+                            continue
+
                     await self.hub.set_state(
                         cid,
                         "idle",
                         0.0,
-                        "No te escuché bien. Pulsa Espacio para intentar de nuevo",
+                        "Di 'Hola Chuzy' o pulsa Espacio para hablar",
                     )
-                    return
-
-                print(f"\n[{user.username}]: {user_text}")
-                await self.hub.set_state(cid, "thinking", 0.0, "Pensando...")
-
-                reply_obj, usage = await self.process_text_turn(user, session.llm, user_text)
-                print(
-                    f"[Chuzy ({reply_obj.source}/{reply_obj.emocion}) -> {user.username}]: {reply_obj.texto}"
-                )
-
-                await self.hub.send_event(
-                    cid,
-                    {
-                        "type": "turn_meta",
-                        "user_text": user_text,
-                        "text": reply_obj.texto,
-                        "emotion": reply_obj.emocion,
-                        "source": reply_obj.source,
-                        "usage": {
-                            "used_today": usage["used_today"],
-                            "limit_today": usage["limit_today"],
-                        },
-                    },
-                )
-
-                session.stop_event.clear()
-                await self.hub.set_state(cid, "speaking", 0.0, "Hablando...")
-                await session.tts.speak(
-                    reply_obj.texto,
-                    stop_event=session.stop_event,
-                    on_level=level_cb,
-                )
-                if not session.tts.last_from_cache and reply_obj.texto:
-                    self.store.record_usage(user.id, tts_chars=len(reply_obj.texto))
-
-                await self.hub.set_state(
-                    cid,
-                    "idle",
-                    0.0,
-                    "Di 'Hola Chuzy' o pulsa Espacio para hablar",
-                )
+                    break
         except Exception as exc:
             print(f"[Error {user.username}]: {exc}")
             await self.hub.set_state(
