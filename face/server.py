@@ -45,6 +45,7 @@ class ProfileUpdateRequest(BaseModel):
     face_color: Optional[str] = None
     face_hat: Optional[str] = None
     face_mustache: Optional[str] = None
+    face_visor: Optional[str] = None
 
 
 class ChatApiRequest(BaseModel):
@@ -641,6 +642,7 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
                 face_color=body.face_color,
                 face_hat=body.face_hat,
                 face_mustache=body.face_mustache,
+                face_visor=body.face_visor,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

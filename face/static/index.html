@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=22" />
+  <link rel="stylesheet" href="/static/style.css?v=23" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -165,6 +165,16 @@
           </button>
         </div>
       </div>
+
+      <div class="wardrobe-visor-row">
+        <div class="wardrobe-visor-info">
+          <span class="wardrobe-visor-title">💫 Línea sólida orbital</span>
+          <span id="visor-state-hint" class="wardrobe-visor-sub">Trazo continuo activo</span>
+        </div>
+        <button id="visor-toggle-btn" class="wardrobe-visor-toggle active" type="button" aria-pressed="true">
+          Activada
+        </button>
+      </div>
     </div>
 
     <div id="bottom-dock" class="bottom-dock">
@@ -311,6 +321,8 @@
           <button class="mini-pill-btn" type="button" data-gesture="sleepy">😴 Dormido</button>
           <button class="mini-pill-btn" type="button" data-gesture="angry">😠 Enfado</button>
           <button class="mini-pill-btn" type="button" data-gesture="sad">😢 Tristeza</button>
+          <button class="mini-pill-btn" type="button" data-gesture="thinking">💭 Pensando</button>
+          <button class="mini-pill-btn" type="button" data-gesture="listening">🎙 Escuchando</button>
           <button class="mini-pill-btn" type="button" data-toy="fly">🪰 Mosca pixel</button>
           <button class="mini-pill-btn" type="button" data-toy="ball">⚽ Pelota</button>
         </div>
@@ -379,6 +391,10 @@
                 <option value="viking">⚔ Vikingo</option>
                 <option value="cat">🐱 Bigotes felinos</option>
               </select>
+              <select id="profile-visor" class="profile-visor-select" aria-label="Línea sólida orbital">
+                <option value="solid">💫 Línea sólida orbital activa</option>
+                <option value="none">🚫 Sin línea sólida orbital</option>
+              </select>
             </div>
           </div>
 
@@ -398,6 +414,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=30"></script>
+  <script src="/static/face.js?v=36"></script>
 </body>
 </html>

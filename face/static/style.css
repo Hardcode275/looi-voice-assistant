@@ -988,6 +988,62 @@ body {
   gap: 8px;
 }
 
+.profile-visor-select {
+  grid-column: 1 / -1;
+}
+
+.wardrobe-visor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(var(--chuzy-accent-rgb), 0.18);
+}
+
+.wardrobe-visor-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wardrobe-visor-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #e6fbff;
+}
+
+.wardrobe-visor-sub {
+  font-size: 11px;
+  color: rgba(var(--chuzy-accent-rgb), 0.72);
+}
+
+.wardrobe-visor-toggle {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--chuzy-accent-rgb), 0.32);
+  background: rgba(var(--chuzy-accent-rgb), 0.08);
+  color: rgba(215, 245, 255, 0.85);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.wardrobe-visor-toggle:hover {
+  border-color: rgba(var(--chuzy-accent-rgb), 0.75);
+}
+
+.wardrobe-visor-toggle.active {
+  border-color: #ffffff;
+  background: rgba(var(--chuzy-accent-rgb), 0.24);
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(var(--chuzy-accent-rgb), 0.36);
+}
+
 @media (max-width: 520px) {
   .profile-wardrobe-grid {
     grid-template-columns: 1fr;

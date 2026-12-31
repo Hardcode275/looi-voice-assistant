@@ -48,6 +48,8 @@
   const hatNoneBtn = document.getElementById("hat-none-btn");
   const mustacheOptionsWrap = document.getElementById("mustache-options");
   const mustacheNoneBtn = document.getElementById("mustache-none-btn");
+  const visorToggleBtn = document.getElementById("visor-toggle-btn");
+  const visorStateHint = document.getElementById("visor-state-hint");
   const captionsToggleBtn = document.getElementById("captions-toggle-btn");
   const usagePill = document.getElementById("usage-pill");
   const timerBadge = document.getElementById("timer-badge");
@@ -96,6 +98,7 @@
   const profileColorReset = document.getElementById("profile-color-reset");
   const profileHatSelect = document.getElementById("profile-hat");
   const profileMustacheSelect = document.getElementById("profile-mustache");
+  const profileVisorSelect = document.getElementById("profile-visor");
   const profileMsg = document.getElementById("profile-msg");
   const clearHistoryBtn = document.getElementById("clear-history-btn");
 
@@ -129,6 +132,12 @@
     dali: { icon: "🎨", label: "Dalí" },
     viking: { icon: "⚔", label: "Vikingo" },
     cat: { icon: "🐱", label: "Bigotes" },
+  };
+  const VISOR_STORAGE_KEY = "chuzy_face_visor_v2";
+  const DEFAULT_FACE_VISOR = "solid";
+  const VISOR_META = {
+    solid: { label: "Línea sólida", hint: "Trazo continuo activo" },
+    none: { label: "Sin línea", hint: "Desactivada" },
   };
 
   let authMode = "login"; // login | register
@@ -412,7 +421,7 @@
     const allowed = new Set([
       "happy", "laugh", "love", "starry", "cool", "neutral", "curious", "skeptical",
       "surprised", "shock", "shy", "complicit", "confident", "oops", "dizzy", "sleepy",
-      "angry", "sad", "thinking",
+      "angry", "sad", "thinking", "listening",
     ]);
     currentEmotion = allowed.has(emotion) ? emotion : "neutral";
     emotionUntil = performance.now() + durationMs;
@@ -603,6 +612,16 @@
     return DEFAULT_FACE_MUSTACHE;
   })();
 
+  let userFaceVisor = (() => {
+    try {
+      const saved = (localStorage.getItem(VISOR_STORAGE_KEY) || "").trim().toLowerCase();
+      if (saved && Object.prototype.hasOwnProperty.call(VISOR_META, saved)) {
+        return saved;
+      }
+    } catch (_) {}
+    return DEFAULT_FACE_VISOR;
+  })();
+
   function normalizeFaceHat(value) {
     if (typeof value !== "string") return DEFAULT_FACE_HAT;
     const clean = value.trim().toLowerCase();
@@ -615,13 +634,20 @@
     return Object.prototype.hasOwnProperty.call(MUSTACHE_META, clean) ? clean : DEFAULT_FACE_MUSTACHE;
   }
 
+  function normalizeFaceVisor(value) {
+    if (typeof value !== "string") return DEFAULT_FACE_VISOR;
+    const clean = value.trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(VISOR_META, clean) ? clean : DEFAULT_FACE_VISOR;
+  }
+
   function syncWardrobeSummary() {
     const hatMeta = HAT_META[userFaceHat] || HAT_META[DEFAULT_FACE_HAT];
     const mMeta = MUSTACHE_META[userFaceMustache] || MUSTACHE_META[DEFAULT_FACE_MUSTACHE];
     const hasHat = userFaceHat && userFaceHat !== "none";
     const hasMustache = userFaceMustache && userFaceMustache !== "none";
+    const hasVisor = userFaceVisor !== "none";
     if (menuWardrobeIco) {
-      menuWardrobeIco.textContent = hasHat ? hatMeta.icon : hasMustache ? mMeta.icon : "👔";
+      menuWardrobeIco.textContent = hasHat ? hatMeta.icon : hasMustache ? mMeta.icon : hasVisor ? "💫" : "👔";
     }
     if (menuWardrobeTag) {
       if (hasHat && hasMustache) {
@@ -630,6 +656,8 @@
         menuWardrobeTag.textContent = hatMeta.label;
       } else if (hasMustache) {
         menuWardrobeTag.textContent = mMeta.label;
+      } else if (hasVisor) {
+        menuWardrobeTag.textContent = "Línea sólida";
       } else {
         menuWardrobeTag.textContent = "Libre";
       }
@@ -678,6 +706,28 @@
     syncWardrobeSummary();
   }
 
+  function applyThemeVisor(visor, syncProfileInput = true) {
+    const normalized = normalizeFaceVisor(visor);
+    userFaceVisor = normalized;
+    const active = normalized !== "none";
+    try {
+      localStorage.setItem(VISOR_STORAGE_KEY, normalized);
+    } catch (_) {}
+
+    if (visorToggleBtn) {
+      visorToggleBtn.classList.toggle("active", active);
+      visorToggleBtn.setAttribute("aria-pressed", String(active));
+      visorToggleBtn.textContent = active ? "Activada" : "Sin línea";
+    }
+    if (visorStateHint) {
+      visorStateHint.textContent = (VISOR_META[normalized] || VISOR_META[DEFAULT_FACE_VISOR]).hint;
+    }
+    if (syncProfileInput && profileVisorSelect) {
+      profileVisorSelect.value = normalized;
+    }
+    syncWardrobeSummary();
+  }
+
   function setWardrobeTab(tabName) {
     const showMustaches = tabName === "mustaches";
     if (wardrobeTabHats) {
@@ -702,9 +752,7 @@
     }
   }
 
-  async function persistUserMustache(mustache) {
-    const normalized = normalizeFaceMustache(mustache);
-    applyThemeMustache(normalized, true);
+  async function persistAppearancePreferences(overrides = {}) {
     if (!currentUser) return;
     try {
       const data = await apiJson("/api/profile", {
@@ -713,9 +761,10 @@
           display_name: currentUser.display_name || currentUser.username,
           tts_voice: currentUser.tts_voice || "Orus",
           custom_notes: currentUser.custom_notes || "",
-          face_color: userFaceColor,
-          face_hat: userFaceHat,
-          face_mustache: normalized,
+          face_color: overrides.face_color || userFaceColor,
+          face_hat: overrides.face_hat || userFaceHat,
+          face_mustache: overrides.face_mustache || userFaceMustache,
+          face_visor: overrides.face_visor || userFaceVisor,
         }),
       });
       currentUser = data.user;
@@ -732,33 +781,22 @@
     } catch (_) {}
   }
 
+  async function persistUserMustache(mustache) {
+    const normalized = normalizeFaceMustache(mustache);
+    applyThemeMustache(normalized, true);
+    await persistAppearancePreferences({ face_mustache: normalized });
+  }
+
   async function persistUserHat(hat) {
     const normalized = normalizeFaceHat(hat);
     applyThemeHat(normalized, true);
-    if (!currentUser) return;
-    try {
-      const data = await apiJson("/api/profile", {
-        method: "PUT",
-        body: JSON.stringify({
-          display_name: currentUser.display_name || currentUser.username,
-          tts_voice: currentUser.tts_voice || "Orus",
-          custom_notes: currentUser.custom_notes || "",
-          face_color: userFaceColor,
-          face_hat: normalized,
-        }),
-      });
-      currentUser = data.user;
-      if (data.session_token) {
-        const stayInSessionOnly = (() => {
-          try {
-            return Boolean(sessionStorage.getItem(TOKEN_STORAGE_KEY)) && !localStorage.getItem(TOKEN_STORAGE_KEY);
-          } catch (_) {
-            return false;
-          }
-        })();
-        saveSessionToken(data.session_token, !stayInSessionOnly);
-      }
-    } catch (_) {}
+    await persistAppearancePreferences({ face_hat: normalized });
+  }
+
+  async function persistUserVisor(visor) {
+    const normalized = normalizeFaceVisor(visor);
+    applyThemeVisor(normalized, true);
+    await persistAppearancePreferences({ face_visor: normalized });
   }
 
   async function persistUserColor(hex, immediate = false) {
@@ -767,29 +805,7 @@
     if (!currentUser) return;
 
     const flushSave = async () => {
-      if (!currentUser) return;
-      try {
-        const data = await apiJson("/api/profile", {
-          method: "PUT",
-          body: JSON.stringify({
-            display_name: currentUser.display_name || currentUser.username,
-            tts_voice: currentUser.tts_voice || "Orus",
-            custom_notes: currentUser.custom_notes || "",
-            face_color: normalized,
-          }),
-        });
-        currentUser = data.user;
-        if (data.session_token) {
-          const stayInSessionOnly = (() => {
-            try {
-              return Boolean(sessionStorage.getItem(TOKEN_STORAGE_KEY)) && !localStorage.getItem(TOKEN_STORAGE_KEY);
-            } catch (_) {
-              return false;
-            }
-          })();
-          saveSessionToken(data.session_token, !stayInSessionOnly);
-        }
-      } catch (_) {}
+      await persistAppearancePreferences({ face_color: normalized });
     };
 
     if (colorSaveTimer) {
@@ -1777,6 +1793,7 @@
     applyThemeColor(user.face_color || DEFAULT_FACE_COLOR, true);
     applyThemeHat(user.face_hat || DEFAULT_FACE_HAT, true);
     applyThemeMustache(user.face_mustache || DEFAULT_FACE_MUSTACHE, true);
+    applyThemeVisor(user.face_visor || DEFAULT_FACE_VISOR, true);
     try {
       if (user && user.username && user.auth_provider === "local") {
         localStorage.setItem(USERNAME_STORAGE_KEY, user.username);
@@ -1817,6 +1834,7 @@
     applyThemeColor(currentUser.face_color || userFaceColor, true);
     applyThemeHat(currentUser.face_hat || userFaceHat, true);
     applyThemeMustache(currentUser.face_mustache || userFaceMustache, true);
+    applyThemeVisor(currentUser.face_visor || userFaceVisor, true);
     profileMsg.classList.add("hidden");
     profileOverlay.classList.remove("hidden");
     syncWakeWordState();
@@ -2004,12 +2022,14 @@
           face_color: profileColorInput ? normalizeHexColor(profileColorInput.value) : userFaceColor,
           face_hat: profileHatSelect ? normalizeFaceHat(profileHatSelect.value) : userFaceHat,
           face_mustache: profileMustacheSelect ? normalizeFaceMustache(profileMustacheSelect.value) : userFaceMustache,
+          face_visor: profileVisorSelect ? normalizeFaceVisor(profileVisorSelect.value) : userFaceVisor,
         }),
       });
       currentUser = data.user;
       applyThemeColor(currentUser.face_color || userFaceColor, true);
       applyThemeHat(currentUser.face_hat || userFaceHat, true);
       applyThemeMustache(currentUser.face_mustache || userFaceMustache, true);
+      applyThemeVisor(currentUser.face_visor || userFaceVisor, true);
       if (data.session_token) {
         const stayInSessionOnly = (() => {
           try {
@@ -2345,6 +2365,18 @@
       applyThemeMustache(profileMustacheSelect.value, false);
     });
   }
+  if (visorToggleBtn) {
+    visorToggleBtn.addEventListener("click", () => {
+      const next = userFaceVisor === "none" ? "solid" : "none";
+      persistUserVisor(next);
+      spawnRipple(next === "solid" ? 0.85 : 0.65);
+    });
+  }
+  if (profileVisorSelect) {
+    profileVisorSelect.addEventListener("change", () => {
+      applyThemeVisor(profileVisorSelect.value, false);
+    });
+  }
   document.addEventListener("click", (event) => {
     if (
       colorPopover &&
@@ -2393,7 +2425,7 @@
     btn.addEventListener("click", () => {
       const expr = btn.getAttribute("data-gesture") || "happy";
       idleToy = null;
-      setEmotionHint(expr, 5000);
+      setEmotionHint(expr, 8500);
       if (gesturesOverlay) gesturesOverlay.classList.add("hidden");
       syncWakeWordState();
     });
@@ -2908,6 +2940,8 @@
 
   function applyExpressionOverrides(t, now) {
     if (now >= emotionUntil) return;
+    t.gazeX = 0;
+    t.gazeY = 0;
     if (currentEmotion === "happy") {
       t.crescentL = 1.0;
       t.crescentR = 1.0;
@@ -3028,6 +3062,27 @@
       t.mouthSmile = 0.62;
       t.tilt = -0.05;
       t.glow = 1.25;
+    } else if (currentEmotion === "thinking") {
+      const wave = Math.sin(now * 0.0032);
+      t.scaleX = 0.96;
+      t.scaleY = 0.85 + Math.sin(now * 0.006) * 0.06;
+      t.gazeX = wave * 24;
+      t.gazeY = -15 + Math.cos(now * 0.004) * 4;
+      t.mouthSmile = 0.0;
+      t.glow = 0.95 + Math.sin(now * 0.008) * 0.25;
+      t.thinkPulse = 1.0;
+      t.cheekGlow = 0.1;
+      t.tilt = wave * 0.032;
+    } else if (currentEmotion === "listening") {
+      t.scaleX = 1.11;
+      t.scaleY = 1.18;
+      t.gazeX = Math.sin(now * 0.0022) * 5;
+      t.gazeY = -4;
+      t.mouthSmile = 0.22;
+      t.glow = 1.38;
+      t.listenPulse = 0.95;
+      t.cheekGlow = 0.4;
+      t.tilt = -0.045 + Math.sin(now * 0.0024) * 0.025;
     }
   }
 
@@ -3233,7 +3288,7 @@
     ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
     ctx.fill();
 
-    // Marco visor sutil estilo robot LOOI con rotación suave
+    // Marco visor sutil estilo robot LOOI con rotación suave (línea del óvalo actual)
     const visorRx = 275 * baseScale;
     const visorRy = 195 * baseScale;
     ctx.strokeStyle = `rgba(${palette.auraRgb}, ${0.14 + (anim.listenPulse + anim.speakPulse) * 0.16})`;
@@ -3244,30 +3299,39 @@
     ctx.ellipse(cx, cy + 12 * baseScale, visorRx, visorRy, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Arco de progreso Pomodoro alrededor del marco visor sin tapar los ojos
+    // Arco exterior sólido continuo: Pomodoro real si hay timer activo, o línea sólida opcional de Vestimenta
+    let solidArcProgress = 0;
+    let solidArcColor = palette.eyeColor;
     if (activeTimer) {
       const remMs = Math.max(0, activeTimer.endsAtMs - Date.now());
       const totalMs = Math.max(1000, activeTimer.duration_seconds * 1000);
       if (remMs > 0) {
-        const progress = Math.max(0.02, Math.min(1, 1 - remMs / totalMs));
-        ctx.setLineDash([]);
-        ctx.strokeStyle = activeTimer.mode === "break" ? "#6dffb8" : palette.eyeColor;
-        ctx.shadowColor = activeTimer.mode === "break" ? "#6dffb8" : palette.eyeColor;
-        ctx.shadowBlur = 16;
-        ctx.lineCap = "round";
-        ctx.lineWidth = Math.max(2.6, 3.6 * baseScale);
-        ctx.beginPath();
-        ctx.ellipse(
-          cx,
-          cy + 12 * baseScale,
-          visorRx + 8 * baseScale,
-          visorRy + 8 * baseScale,
-          0,
-          -Math.PI / 2,
-          -Math.PI / 2 + Math.PI * 2 * progress
-        );
-        ctx.stroke();
+        solidArcProgress = Math.max(0.02, Math.min(1, 1 - remMs / totalMs));
+        if (activeTimer.mode === "break") solidArcColor = "#6dffb8";
       }
+    }
+    if (solidArcProgress <= 0 && userFaceVisor === "solid") {
+      solidArcProgress = Math.max(0.015, (now * 0.00008) % 1);
+    }
+
+    if (solidArcProgress > 0) {
+      ctx.setLineDash([]);
+      ctx.strokeStyle = solidArcColor;
+      ctx.shadowColor = solidArcColor;
+      ctx.shadowBlur = 16;
+      ctx.lineCap = "round";
+      ctx.lineWidth = Math.max(2.6, 3.6 * baseScale);
+      ctx.beginPath();
+      ctx.ellipse(
+        cx,
+        cy + 12 * baseScale,
+        visorRx + 8 * baseScale,
+        visorRy + 8 * baseScale,
+        0,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * solidArcProgress
+      );
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -3371,10 +3435,10 @@
     ctx.shadowBlur = 32 * glowScale;
 
     // Corazón brillante para expresión "love"
-    if (eyeShape === "love" && blinkAmount < 0.65) {
+    if (eyeShape === "love") {
       const beat = 1 + Math.sin(now * 0.01) * 0.07;
       const hw = w * 0.56 * beat;
-      const hh = effectiveH * 0.46 * beat;
+      const hh = h * 0.46 * beat;
       ctx.fillStyle = eyeColor;
       ctx.beginPath();
       ctx.moveTo(0, hh * 0.92);
@@ -3390,17 +3454,17 @@
     }
 
     // Espiral giratoria para expresión "dizzy"
-    if (eyeShape === "dizzy" && blinkAmount < 0.65) {
-      const rot = now * 0.007 * sideSign;
-      const maxR = Math.min(w, effectiveH) * 0.44;
+    if (eyeShape === "dizzy") {
+      const rot = now * 0.008 * sideSign;
+      const maxR = Math.min(w, h) * 0.46;
       ctx.strokeStyle = eyeColor;
-      ctx.lineWidth = Math.max(6.5, w * 0.09);
+      ctx.lineWidth = Math.max(6.5, w * 0.095);
       ctx.lineCap = "round";
       ctx.beginPath();
-      const steps = 46;
+      const steps = 48;
       for (let i = 0; i <= steps; i++) {
         const frac = i / steps;
-        const ang = rot + frac * Math.PI * 4.4;
+        const ang = rot + frac * Math.PI * 4.6;
         const rr = frac * maxR;
         const px = Math.cos(ang) * rr;
         const py = Math.sin(ang) * rr;
@@ -3556,10 +3620,19 @@
     ctx.restore();
   }
 
-  function drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, eyeY, baseScale, now, palette) {
-    if ((remote.state !== "idle" && remote.state !== "speaking") || now >= emotionUntil) return;
-    const expr = currentEmotion;
-    const fade = Math.min(1, (emotionUntil - now) / 700);
+  function drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, eyeY, baseScale, now, palette, ovalCx, ovalCy) {
+    const isLiveThink = remote.state === "thinking";
+    const isLiveListen = remote.state === "listening";
+    const hasTempExpr = (remote.state === "idle" || remote.state === "speaking") && now < emotionUntil;
+    const expr = isLiveThink
+      ? "thinking"
+      : isLiveListen
+        ? "listening"
+        : hasTempExpr
+          ? currentEmotion
+          : "";
+    if (!expr) return;
+    const fade = isLiveThink || isLiveListen ? 1 : Math.min(1, (emotionUntil - now) / 700);
     if (fade <= 0.02) return;
 
     ctx.save();
@@ -3814,6 +3887,92 @@
       ctx.fill();
     }
 
+    // 13. Pensando (thinking): nubecita flotante fuera del óvalo con burbujas ascendentes y puntos
+    if (expr === "thinking") {
+      const accent = (palette && palette.eyeColor) || CYAN;
+      const bob = Math.sin(now * 0.004) * 3.5 * baseScale;
+      const ocx = typeof ovalCx === "number" ? ovalCx : (leftEyeX + rightEyeX) / 2;
+      const ocy = typeof ovalCy === "number" ? ovalCy : eyeY + 6 * baseScale;
+      const cloudX = ocx + 246 * baseScale;
+      const cloudY = ocy - 154 * baseScale + bob;
+
+      ctx.strokeStyle = accent;
+      ctx.shadowColor = accent;
+      ctx.shadowBlur = 14;
+      ctx.lineWidth = Math.max(2, 2.5 * baseScale);
+      ctx.fillStyle = "rgba(4, 12, 18, 0.94)";
+
+      // Burbujas conectoras saliendo desde el interior del óvalo hacia afuera
+      for (const [bx, by, br] of [
+        [ocx + 184 * baseScale, ocy - 102 * baseScale + bob * 0.35, 4.2 * baseScale],
+        [ocx + 209 * baseScale, ocy - 124 * baseScale + bob * 0.65, 6.6 * baseScale],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Silueta mullida de la nube
+      ctx.save();
+      ctx.translate(cloudX, cloudY);
+      ctx.scale(baseScale, baseScale);
+      ctx.beginPath();
+      ctx.moveTo(-22, 12);
+      ctx.bezierCurveTo(-36, 12, -37, -7, -21, -8);
+      ctx.bezierCurveTo(-18, -23, 5, -24, 11, -10);
+      ctx.bezierCurveTo(28, -13, 35, 1, 24, 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // 3 puntitos pulsando dentro de la nube
+      ctx.fillStyle = accent;
+      for (let i = -1; i <= 1; i++) {
+        const pulse = 0.35 + 0.65 * Math.max(0, Math.sin(now * 0.007 - i * 1.1));
+        ctx.globalAlpha = fade * pulse;
+        ctx.beginPath();
+        ctx.arc(i * 10, 0, 2.6 + pulse * 0.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 14. Escuchando (listening): ondas sonoras bien marcadas a ambos lados + receptores activos
+    if (expr === "listening") {
+      const accent = (palette && palette.eyeColor) || CYAN;
+      const energy = Math.max(0.45, Math.min(1, remote.level * 1.4 + 0.52));
+      ctx.strokeStyle = accent;
+      ctx.fillStyle = accent;
+      ctx.shadowColor = accent;
+      ctx.shadowBlur = 16;
+      ctx.lineCap = "round";
+
+      for (const side of [-1, 1]) {
+        const originX = side < 0 ? leftEyeX - eyeW * 0.56 : rightEyeX + eyeW * 0.56;
+        // Nodo receptor activo
+        ctx.globalAlpha = fade * 0.95;
+        ctx.beginPath();
+        ctx.arc(originX, eyeY, 4.2 * baseScale, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 3 arcos de onda sonora pulsando hacia afuera
+        for (let k = 0; k < 3; k++) {
+          const wave = 0.32 + 0.68 * Math.max(0, Math.sin(now * 0.011 - k * 1.15));
+          const rad = (13 + k * 10 + energy * 4) * baseScale;
+          ctx.globalAlpha = fade * wave * (0.95 - k * 0.18);
+          ctx.lineWidth = Math.max(2.2, (3.4 - k * 0.45) * baseScale);
+          ctx.beginPath();
+          if (side < 0) {
+            ctx.arc(originX, eyeY, rad, Math.PI - 0.58, Math.PI + 0.58);
+          } else {
+            ctx.arc(originX, eyeY, rad, -0.58, 0.58);
+          }
+          ctx.stroke();
+        }
+      }
+    }
+
     ctx.restore();
   }
 
@@ -3908,7 +4067,8 @@
     for (let i = 0; i < barCount; i++) {
       const distCenter = 1 - Math.abs(i - (barCount - 1) / 2) / 3.5;
       const wave = 0.35 + 0.65 * Math.abs(Math.sin(now * 0.01 + i * 0.85));
-      const amp = (4 + remote.level * 22 * wave * distCenter) * baseScale;
+      const energy = Math.max(remote.level, anim.listenPulse * 0.72);
+      const amp = (4 + energy * 22 * wave * distCenter) * baseScale;
       const bx = startX + i * spacing;
       ctx.beginPath();
       ctx.roundRect(bx - 2.1 * baseScale, cy - amp / 2, 4.2 * baseScale, amp, 3);
@@ -4525,7 +4685,7 @@
     );
 
     drawCheekAccents(leftEyeX, rightEyeX, faceCenterY, baseScale, palette);
-    drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, faceCenterY, baseScale, now, palette);
+    drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, faceCenterY, baseScale, now, palette, centerX, centerY);
     drawHat(
       centerX + anim.gazeX * 0.35 * baseScale,
       centerY - 178 * baseScale + anim.gazeY * 0.2 * baseScale,
@@ -4614,6 +4774,7 @@
   applyThemeColor(userFaceColor, true);
   applyThemeHat(userFaceHat, true);
   applyThemeMustache(userFaceMustache, true);
+  applyThemeVisor(userFaceVisor, true);
   bootstrapAuth();
   requestAnimationFrame(render);
 })();

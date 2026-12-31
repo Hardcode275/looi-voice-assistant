@@ -49,6 +49,11 @@ ALLOWED_MUSTACHES = (
     "viking",
     "cat",
 )
+DEFAULT_FACE_VISOR = "solid"
+ALLOWED_VISORS = (
+    "solid",
+    "none",
+)
 
 
 def normalize_face_color(value: Optional[str], fallback: str = DEFAULT_FACE_COLOR) -> str:
@@ -81,6 +86,16 @@ def normalize_face_mustache(value: Optional[str], fallback: str = DEFAULT_FACE_M
     return fallback
 
 
+def normalize_face_visor(value: Optional[str], fallback: str = DEFAULT_FACE_VISOR) -> str:
+    """Valida y normaliza la línea orbital del óvalo de Chuzy."""
+    if not value:
+        return fallback
+    cleaned = str(value).strip().lower()
+    if cleaned in ALLOWED_VISORS:
+        return cleaned
+    return fallback
+
+
 @dataclass(frozen=True)
 class UserRecord:
     """Representa la cuenta y preferencias guardadas de un usuario."""
@@ -96,6 +111,7 @@ class UserRecord:
     face_color: str = DEFAULT_FACE_COLOR
     face_hat: str = DEFAULT_FACE_HAT
     face_mustache: str = DEFAULT_FACE_MUSTACHE
+    face_visor: str = DEFAULT_FACE_VISOR
 
     def to_public_dict(self) -> dict[str, object]:
         return {
@@ -110,6 +126,7 @@ class UserRecord:
             "face_color": self.face_color,
             "face_hat": self.face_hat,
             "face_mustache": self.face_mustache,
+            "face_visor": self.face_visor,
         }
 
 
@@ -296,6 +313,7 @@ class UserStore:
                         face_color TEXT NOT NULL DEFAULT '#00e5ff',
                         face_hat TEXT NOT NULL DEFAULT 'cap',
                         face_mustache TEXT NOT NULL DEFAULT 'none',
+                        face_visor TEXT NOT NULL DEFAULT 'solid',
                         created_at TEXT NOT NULL
                     );
                     """,
@@ -379,6 +397,7 @@ class UserStore:
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS face_color TEXT NOT NULL DEFAULT '#00e5ff';",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS face_hat TEXT NOT NULL DEFAULT 'cap';",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS face_mustache TEXT NOT NULL DEFAULT 'none';",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS face_visor TEXT NOT NULL DEFAULT 'solid';",
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL;",
                 )
                 ddl_script = "\n".join(stmts)
@@ -422,6 +441,7 @@ class UserStore:
                         face_color TEXT NOT NULL DEFAULT '#00e5ff',
                         face_hat TEXT NOT NULL DEFAULT 'cap',
                         face_mustache TEXT NOT NULL DEFAULT 'none',
+                        face_visor TEXT NOT NULL DEFAULT 'solid',
                         created_at TEXT NOT NULL
                     );
 
@@ -509,6 +529,7 @@ class UserStore:
                     ("face_color", "TEXT NOT NULL DEFAULT '#00e5ff'"),
                     ("face_hat", "TEXT NOT NULL DEFAULT 'cap'"),
                     ("face_mustache", "TEXT NOT NULL DEFAULT 'none'"),
+                    ("face_visor", "TEXT NOT NULL DEFAULT 'solid'"),
                 )
                 for col_name, col_def in migrations:
                     if col_name not in existing_cols:
@@ -533,12 +554,13 @@ class UserStore:
             face_color=normalize_face_color(str(row["face_color"] or DEFAULT_FACE_COLOR)),
             face_hat=normalize_face_hat(str(row["face_hat"] or DEFAULT_FACE_HAT)),
             face_mustache=normalize_face_mustache(str(row["face_mustache"] or DEFAULT_FACE_MUSTACHE)),
+            face_visor=normalize_face_visor(str(row["face_visor"] or DEFAULT_FACE_VISOR)),
         )
 
     def _select_user_by_id(self, user_id: int) -> Mapping[str, Any]:
         row = self._exec(
             """
-            SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache
+            SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
             FROM users
             WHERE id = ?
             """,
@@ -592,7 +614,7 @@ class UserStore:
         with self._lock:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
                 FROM users
                 WHERE username = ?
                 """,
@@ -635,7 +657,7 @@ class UserStore:
         with self._lock:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
                 FROM users
                 WHERE google_sub = ?
                 """,
@@ -698,7 +720,7 @@ class UserStore:
             row = self._exec(
                 """
                 SELECT id, username, display_name, password_hash, tts_voice, custom_notes,
-                       email, avatar_url, auth_provider, face_color, face_hat, face_mustache
+                       email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
                 FROM users
                 WHERE username = ?
                 """,
@@ -763,12 +785,13 @@ class UserStore:
         face_color = normalize_face_color(str(claims.get("fc", DEFAULT_FACE_COLOR)))
         face_hat = normalize_face_hat(str(claims.get("fh", DEFAULT_FACE_HAT)))
         face_mustache = normalize_face_mustache(str(claims.get("fm", DEFAULT_FACE_MUSTACHE)))
+        face_visor = normalize_face_visor(str(claims.get("fv", DEFAULT_FACE_VISOR)))
 
         row = None
         if google_sub:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
                 FROM users
                 WHERE google_sub = ?
                 """,
@@ -778,7 +801,7 @@ class UserStore:
         if row is None:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
                 FROM users
                 WHERE username = ?
                 """,
@@ -795,9 +818,9 @@ class UserStore:
             """
             INSERT INTO users (
                 username, display_name, password_hash, tts_voice, custom_notes,
-                email, google_sub, avatar_url, auth_provider, face_color, face_hat, face_mustache, created_at
+                email, google_sub, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 username,
@@ -812,6 +835,7 @@ class UserStore:
                 face_color,
                 face_hat,
                 face_mustache,
+                face_visor,
                 now_iso,
             ),
         )
@@ -824,7 +848,7 @@ class UserStore:
             user_row = self._exec(
                 """
                 SELECT id, username, display_name, tts_voice, custom_notes,
-                       email, google_sub, avatar_url, auth_provider, face_color, face_hat, face_mustache
+                       email, google_sub, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
                 FROM users
                 WHERE id = ?
                 """,
@@ -847,6 +871,7 @@ class UserStore:
                 "fc": normalize_face_color(str(user_row["face_color"] or DEFAULT_FACE_COLOR)),
                 "fh": normalize_face_hat(str(user_row["face_hat"] or DEFAULT_FACE_HAT)),
                 "fm": normalize_face_mustache(str(user_row["face_mustache"] or DEFAULT_FACE_MUSTACHE)),
+                "fv": normalize_face_visor(str(user_row["face_visor"] or DEFAULT_FACE_VISOR)),
                 "exp": int(expires.timestamp()),
                 "jti": secrets.token_urlsafe(12),
             }
@@ -879,7 +904,7 @@ class UserStore:
             row = self._exec(
                 """
                 SELECT u.id, u.username, u.display_name, u.tts_voice, u.custom_notes,
-                       u.email, u.avatar_url, u.auth_provider, u.face_color, u.face_hat, u.face_mustache, s.expires_at
+                       u.email, u.avatar_url, u.auth_provider, u.face_color, u.face_hat, u.face_mustache, u.face_visor, s.expires_at
                 FROM sessions s
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token = ?
@@ -941,6 +966,7 @@ class UserStore:
         face_color: Optional[str] = None,
         face_hat: Optional[str] = None,
         face_mustache: Optional[str] = None,
+        face_visor: Optional[str] = None,
     ) -> UserRecord:
         clean_name = display_name.strip()[:48]
         if not clean_name:
@@ -967,6 +993,12 @@ class UserStore:
             if candidate_mustache not in ALLOWED_MUSTACHES:
                 raise ValueError("Bigote inválido.")
             clean_mustache = candidate_mustache
+        clean_visor: Optional[str] = None
+        if face_visor is not None and face_visor.strip():
+            candidate_visor = face_visor.strip().lower()
+            if candidate_visor not in ALLOWED_VISORS:
+                raise ValueError("Línea del óvalo inválida.")
+            clean_visor = candidate_visor
 
         with self._lock:
             set_clauses = ["display_name = ?", "tts_voice = ?", "custom_notes = ?"]
@@ -980,6 +1012,9 @@ class UserStore:
             if clean_mustache is not None:
                 set_clauses.append("face_mustache = ?")
                 params.append(clean_mustache)
+            if clean_visor is not None:
+                set_clauses.append("face_visor = ?")
+                params.append(clean_visor)
             params.append(user_id)
             self._exec(
                 f"UPDATE users SET {', '.join(set_clauses)} WHERE id = ?",
