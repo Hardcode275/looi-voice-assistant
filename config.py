@@ -30,10 +30,19 @@ def _clean_env(name: str, default: str = "") -> str:
 class Settings:
     """Parámetros de ejecución cargados desde variables de entorno."""
 
-    gemini_api_key: str
+    gemini_api_key: str = ""
     gemini_model: str = "gemini-3.1-flash-lite"
+    llm_provider: str = "auto"
+    groq_api_key: str = ""
+    groq_model: str = "llama-3.3-70b-versatile"
+    deepseek_api_key: str = ""
+    deepseek_model: str = "deepseek-chat"
+    llm_api_key: str = ""
+    llm_base_url: str = ""
+    llm_model: str = ""
+    history_limit: int = 8
     stt_language: str = "es-MX"
-    tts_provider: str = "gemini"
+    tts_provider: str = "edge"
     gemini_tts_model: str = "gemini-3.1-flash-tts-preview"
     gemini_tts_voice: str = "Orus"
     gemini_tts_style: str = DEFAULT_GEMINI_TTS_STYLE
@@ -64,19 +73,24 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         api_key = _clean_env("GEMINI_API_KEY")
-        if not api_key:
+        groq_api_key = _clean_env("GROQ_API_KEY")
+        deepseek_api_key = _clean_env("DEEPSEEK_API_KEY")
+        llm_api_key = _clean_env("LLM_API_KEY")
+        llm_base_url = _clean_env("LLM_BASE_URL").rstrip("/")
+        if not any((api_key, groq_api_key, deepseek_api_key, llm_api_key)):
             raise RuntimeError(
-                "No se encontró la variable de entorno GEMINI_API_KEY. "
-                "Configúrala en PowerShell ($env:GEMINI_API_KEY='tu_clave') o en un archivo .env."
+                "No se encontró ninguna API key de IA (GEMINI_API_KEY, GROQ_API_KEY, DEEPSEEK_API_KEY o LLM_API_KEY). "
+                "Configura al menos una en .env o en las variables de entorno."
             )
 
         google_client_id = _clean_env("GOOGLE_CLIENT_ID")
         google_client_secret = _clean_env("GOOGLE_CLIENT_SECRET")
         explicit_secret = _clean_env("CHUZY_SESSION_SECRET") or _clean_env("SESSION_SECRET")
+        seed_material = api_key or groq_api_key or deepseek_api_key or llm_api_key
         derived_secret = (
             explicit_secret
             or hashlib.sha256(
-                f"chuzy-session-v1:{api_key}:{google_client_secret}".encode("utf-8")
+                f"chuzy-session-v1:{seed_material}:{google_client_secret}".encode("utf-8")
             ).hexdigest()
         )
 
@@ -95,11 +109,28 @@ class Settings:
             print(f"[Config] PORT inválido ({raw_port!r}); usando 8000.", flush=True)
             port = 8000
 
+        llm_provider = (_clean_env("LLM_PROVIDER", "auto") or "auto").lower()
+        if llm_provider not in ("auto", "gemini", "groq", "deepseek", "openai", "openai_compat"):
+            llm_provider = "auto"
+
+        tts_provider = (_clean_env("TTS_PROVIDER", "edge") or "edge").lower()
+        if tts_provider not in ("edge", "gemini"):
+            tts_provider = "edge"
+
         return cls(
             gemini_api_key=api_key,
             gemini_model=_clean_env("GEMINI_MODEL", "gemini-3.1-flash-lite") or "gemini-3.1-flash-lite",
+            llm_provider=llm_provider,
+            groq_api_key=groq_api_key,
+            groq_model=_clean_env("GROQ_MODEL", "llama-3.3-70b-versatile") or "llama-3.3-70b-versatile",
+            deepseek_api_key=deepseek_api_key,
+            deepseek_model=_clean_env("DEEPSEEK_MODEL", "deepseek-chat") or "deepseek-chat",
+            llm_api_key=llm_api_key,
+            llm_base_url=llm_base_url,
+            llm_model=_clean_env("LLM_MODEL"),
+            history_limit=max(2, int((_clean_env("HISTORY_CONTEXT_LIMIT", "8") or "8"))),
             stt_language=_clean_env("STT_LANGUAGE", "es-MX") or "es-MX",
-            tts_provider="gemini",
+            tts_provider=tts_provider,
             gemini_tts_model=_clean_env("GEMINI_TTS_MODEL", "gemini-3.1-flash-tts-preview") or "gemini-3.1-flash-tts-preview",
             gemini_tts_voice=_clean_env("GEMINI_TTS_VOICE", "Orus") or "Orus",
             gemini_tts_style=_clean_env("GEMINI_TTS_STYLE", DEFAULT_GEMINI_TTS_STYLE),

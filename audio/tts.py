@@ -51,7 +51,7 @@ class TextToSpeechPlayer:
     def __init__(
         self,
         voice: str = "es-MX-JorgeNeural",
-        provider: str = "gemini",
+        provider: str = "edge",
         gemini_api_key: str = "",
         gemini_tts_model: str = "gemini-3.1-flash-tts-preview",
         gemini_tts_voice: str = "Orus",
@@ -59,7 +59,7 @@ class TextToSpeechPlayer:
         allow_edge_fallback: bool = True,
     ) -> None:
         self.voice = voice
-        self.provider = provider
+        self.provider = (provider or "edge").strip().lower()
         self.gemini_tts_model = gemini_tts_model
         self._active_tts_model = gemini_tts_model
         self.gemini_tts_voice = gemini_tts_voice
@@ -67,6 +67,7 @@ class TextToSpeechPlayer:
         self.allow_edge_fallback = allow_edge_fallback
         self.last_notice = ""
         self.last_from_cache = False
+        self.last_provider = "edge" if self.provider == "edge" else "gemini"
         self._quota_fallback_until = 0.0
         self._genai_client = (
             genai.Client(
@@ -213,25 +214,42 @@ class TextToSpeechPlayer:
                 self._shared_audio_cache.popitem(last=False)
 
     async def synthesize(self, text: str) -> tuple[bytes, str]:
-        """Sintetiza el texto manteniendo el mismo modelo, caché en memoria y voz fija."""
+        """Sintetiza el texto usando Edge TTS ($0) o Gemini TTS con caché en memoria."""
         self.last_notice = ""
         self.last_from_cache = False
         if not text.strip():
             return b"", "audio/wav"
 
         voice_name = (self.gemini_tts_voice or "Orus").strip() or "Orus"
+        cache_key_voice = f"{self.provider}:{voice_name}"
 
-        cached = self._get_cached_audio(voice_name, text)
+        cached = self._get_cached_audio(cache_key_voice, text)
         if cached is not None:
             self.last_from_cache = True
+            self.last_provider = "edge" if self.provider == "edge" else "gemini"
             return cached
+
+        # Modo gratuito por defecto: Edge TTS ($0 por carácter) con voz consistente y caché
+        if self.provider == "edge":
+            try:
+                mp3_bytes = await asyncio.wait_for(self._synthesize_edge_mp3(text, voice_name), timeout=12.0)
+                if mp3_bytes:
+                    self.last_provider = "edge"
+                    self._put_cached_audio(cache_key_voice, text, mp3_bytes, "audio/mpeg")
+                    return mp3_bytes, "audio/mpeg"
+            except Exception as exc:
+                if self._genai_client is None:
+                    raise RuntimeError(f"Error en Edge TTS: {exc}") from exc
+                print(f"[TTS] Edge TTS falló ({exc}); intentando respaldo Gemini TTS...", flush=True)
 
         # Si toda la cuota gratuita de Gemini TTS se agotó recientemente, evita alternar voces cada turno
         if self.allow_edge_fallback and time.monotonic() < self._quota_fallback_until:
             try:
                 mp3_bytes = await asyncio.wait_for(self._synthesize_edge_mp3(text, voice_name), timeout=12.0)
                 if mp3_bytes:
-                    self.last_notice = "Cuota diaria de Gemini TTS agotada; usando voz de respaldo"
+                    self.last_provider = "edge"
+                    self.last_notice = "Cuota de Gemini TTS agotada; usando voz gratuita"
+                    self._put_cached_audio(f"edge:{voice_name}", text, mp3_bytes, "audio/mpeg")
                     return mp3_bytes, "audio/mpeg"
             except Exception:
                 pass
@@ -290,21 +308,24 @@ class TextToSpeechPlayer:
 
         if not audio_bytes:
             msg = str(last_exc or "")
-            if self.allow_edge_fallback and ("RESOURCE_EXHAUSTED" in msg or "429" in msg or "503" in msg or "UNAVAILABLE" in msg):
+            if self.allow_edge_fallback and (
+                "RESOURCE_EXHAUSTED" in msg or "429" in msg or "402" in msg or "503" in msg or "UNAVAILABLE" in msg
+            ):
                 try:
                     mp3_bytes = await asyncio.wait_for(self._synthesize_edge_mp3(text, voice_name), timeout=12.0)
                     if mp3_bytes:
                         self._quota_fallback_until = time.monotonic() + 300.0
-                        self.last_notice = "Cuota de voz Gemini en pausa; usando respaldo temporal"
+                        self.last_provider = "edge"
+                        self.last_notice = "Cuota de voz Gemini en pausa; usando respaldo gratuito"
                         print(f"[TTS] Respaldo Edge TTS por cuota agotada ({voice_name})", flush=True)
                         return mp3_bytes, "audio/mpeg"
                 except Exception:
                     pass
 
-            if "RESOURCE_EXHAUSTED" in msg or "429" in msg:
+            if "RESOURCE_EXHAUSTED" in msg or "429" in msg or "402" in msg:
                 raise RuntimeError(
                     f"Se alcanzó temporalmente la cuota de voz ({voice_name}). "
-                    "Espera unos segundos y vuelve a hablar."
+                    "Espera unos segundos o activa TTS_PROVIDER=edge."
                 ) from last_exc
             if "503" in msg or "UNAVAILABLE" in msg or "504" in msg or "DEADLINE_EXCEEDED" in msg:
                 raise RuntimeError(
@@ -314,6 +335,7 @@ class TextToSpeechPlayer:
                 raise last_exc
             raise RuntimeError("Gemini TTS no devolvió datos de audio.")
 
+        self.last_provider = "gemini"
         print(f"[TTS] Gemini ({used_model} / {voice_name})", flush=True)
 
         mime_lower = mime_type.lower()
@@ -323,7 +345,7 @@ class TextToSpeechPlayer:
             audio_bytes = self._pcm_to_wav_bytes(audio_bytes, sample_rate)
             mime_type = "audio/wav"
 
-        self._put_cached_audio(voice_name, text, audio_bytes, mime_type)
+        self._put_cached_audio(cache_key_voice, text, audio_bytes, mime_type)
         return audio_bytes, mime_type
 
     async def speak(

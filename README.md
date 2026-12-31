@@ -114,9 +114,16 @@ looi-voice-assistant/
 
 | Variable | Por defecto | Descripción |
 |---|---|---|
-| `GEMINI_API_KEY` | *(obligatoria)* | Clave de API de Google Gemini. |
-| `GEMINI_MODEL` | `gemini-3.1-flash-lite` | Modelo de lenguaje principal para responder. |
-| `GEMINI_TTS_MODEL` | `gemini-3.1-flash-tts-preview` | Modelo principal de Gemini TTS. |
+| `LLM_PROVIDER` | `auto` | `auto` (prioriza `groq`/`deepseek`/`openai` si hay clave, y respalda con `gemini`), o fija un proveedor. |
+| `GEMINI_API_KEY` | *(opcional si usas Groq/DeepSeek)* | Clave de API de Google Gemini. |
+| `GEMINI_MODEL` | `gemini-3.1-flash-lite` | Modelo de lenguaje Gemini cuando se usa Gemini. |
+| `GROQ_API_KEY` | `""` | Clave opcional de Groq (ultra rápido y económico / capa gratuita). |
+| `GROQ_MODEL` | `llama-3.3-70b-versatile` | Modelo principal en Groq (con respaldo `llama-3.1-8b-instant`). |
+| `DEEPSEEK_API_KEY` | `""` | Clave opcional de DeepSeek (`deepseek-chat`). |
+| `LLM_API_KEY` / `LLM_BASE_URL` | `""` | Endpoint OpenAI-compatible personalizado (OpenRouter, Ollama, etc.). |
+| `HISTORY_CONTEXT_LIMIT` | `8` | Mensajes recientes enviados por turno al LLM para recortar tokens de entrada. |
+| `TTS_PROVIDER` | `edge` | `edge` (**\$0** por carácter, recomendado) o `gemini` (Gemini TTS). |
+| `GEMINI_TTS_MODEL` | `gemini-3.1-flash-tts-preview` | Modelo principal si activas `TTS_PROVIDER=gemini`. |
 | `GEMINI_TTS_VOICE` | `Orus` | Voz por defecto (`Orus`, `Kore`, `Charon`, `Zephyr`, `Nova`). |
 | `GEMINI_TTS_STYLE` | `warm, friendly, natural...` | Estilo base configurado en `Settings`. |
 | `TTS_VOICE` | `es-MX-JorgeNeural` | Voz base para el respaldo opcional de `edge-tts`. |

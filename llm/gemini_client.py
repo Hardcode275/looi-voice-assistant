@@ -10,6 +10,7 @@ import unicodedata
 
 from google import genai
 from google.genai import types
+import requests
 
 ALLOWED_EMOTIONS = (
     "happy",
@@ -434,13 +435,26 @@ class GeminiAssistant:
         custom_notes: str = "",
         initial_messages: Optional[list[dict[str, str]]] = None,
         max_output_tokens: int = 120,
+        history_limit: int = 8,
+        llm_provider: str = "auto",
+        groq_api_key: str = "",
+        groq_model: str = "llama-3.3-70b-versatile",
+        deepseek_api_key: str = "",
+        deepseek_model: str = "deepseek-chat",
+        llm_api_key: str = "",
+        llm_base_url: str = "",
+        llm_model: str = "",
     ) -> None:
-        self._client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(
-                timeout=12000,
-                retry_options=types.HttpRetryOptions(attempts=1),
-            ),
+        self._client = (
+            genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(
+                    timeout=12000,
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            )
+            if api_key.strip()
+            else None
         )
         self._model = model
         self._active_model = model
@@ -448,9 +462,28 @@ class GeminiAssistant:
         self._display_name = display_name.strip()
         self._custom_notes = custom_notes.strip()
         self._max_output_tokens = max(50, int(max_output_tokens))
+        self._history_limit = max(2, int(history_limit))
 
-        history = self._build_initial_history(initial_messages or [])
-        self._chat = self._create_chat(self._model, history=history)
+        self._llm_provider = (llm_provider or "auto").strip().lower()
+        self._groq_api_key = groq_api_key.strip()
+        self._groq_model = groq_model.strip() or "llama-3.3-70b-versatile"
+        self._deepseek_api_key = deepseek_api_key.strip()
+        self._deepseek_model = deepseek_model.strip() or "deepseek-chat"
+        self._llm_api_key = llm_api_key.strip()
+        self._llm_base_url = llm_base_url.strip().rstrip("/")
+        self._llm_model = llm_model.strip()
+        self._active_target: Optional[tuple[str, str]] = None
+
+        self._history: list[dict[str, str]] = [
+            {"role": m["role"], "content": str(m.get("content", "")).strip()}
+            for m in (initial_messages or [])
+            if m.get("role") in ("user", "model") and str(m.get("content", "")).strip()
+        ][-self._history_limit :]
+        self._chat = (
+            self._create_chat(self._model, history=self._build_initial_history(self._history))
+            if self._client
+            else None
+        )
 
     @staticmethod
     def _build_initial_history(messages: list[dict[str, str]]) -> Optional[list[types.Content]]:
@@ -472,50 +505,55 @@ class GeminiAssistant:
         self._display_name = display_name.strip()
         self._custom_notes = custom_notes.strip()
 
+    def _build_system_text(
+        self,
+        extra_context: Optional[str] = None,
+        *,
+        json_mode: bool = True,
+    ) -> str:
+        blocks = [self._system_instruction]
+        if self._display_name:
+            blocks.append(
+                f"Usuario: {self._display_name}. Usa su nombre solo en saludo o si pregunta."
+            )
+        if self._custom_notes:
+            blocks.append(f"Notas: {self._custom_notes}")
+        if extra_context:
+            blocks.append(extra_context)
+        if json_mode:
+            blocks.append(
+                "Elige 'emocion' acorde al tono (evita 'neutral' si aplica). "
+                'Responde SOLO JSON válido sin markdown: '
+                '{"texto":"<1-2 oraciones cortas para voz>",'
+                '"emocion":"happy|laugh|love|starry|cool|neutral|curious|skeptical|surprised|shock|shy|complicit|confident|oops|dizzy|sleepy|angry|sad|thinking",'
+                '"accion":{"tipo":"none|add_task|complete_task|add_habit|check_habit|start_timer|cancel_timer",'
+                '"titulo":"<opcional>","minutos":25}}'
+            )
+        return "\n\n".join(blocks)
+
     def _build_config(
         self,
         extra_context: Optional[str] = None,
         *,
         json_mode: bool = True,
     ) -> types.GenerateContentConfig:
-        blocks = [self._system_instruction]
-        if self._display_name:
-            blocks.append(
-                f"Nombre del usuario: {self._display_name}. "
-                "No repitas su nombre en respuestas normales; úsalo solo si te pregunta cómo se llama o en el saludo."
-            )
-        if self._custom_notes:
-            blocks.append(f"Preferencias del usuario: {self._custom_notes}")
-        if extra_context:
-            blocks.append(extra_context)
+        sys_text = self._build_system_text(extra_context, json_mode=json_mode)
         if json_mode:
-            blocks.append(
-                "Elige siempre una 'emocion' viva, variada y acorde al diálogo real (evita repetir 'neutral'): "
-                "usa 'laugh' al reír o celebrar, 'happy' si estás alegre, 'love' por cariño o gratitud profunda, "
-                "'starry' ante algo fascinante/emocionante, 'cool' con actitud relajada o confiada, "
-                "'confident' si afirmas o animas, 'curious' si explicas o preguntas, 'skeptical' si dudas, "
-                "'complicit' si haces un comentario cómplice/ingenioso, 'dizzy' ante algo confuso o enredado, "
-                "'sleepy' si hablan de dormir o descanso, 'surprised' o 'shock' ante algo impactante, "
-                "'oops' o 'shy' si te disculpas o recibes un halago, 'sad' ante algo triste y 'angry' si finges enfado juguetón.\n"
-                'Responde ÚNICAMENTE con un objeto JSON válido sin markdown: '
-                '{"texto":"<máximo 1 o 2 oraciones cortas para leer en voz alta>",'
-                '"emocion":"happy|laugh|love|starry|cool|neutral|curious|skeptical|surprised|shock|shy|complicit|confident|oops|dizzy|sleepy|angry|sad|thinking",'
-                '"accion":{"tipo":"none|add_task|complete_task|add_habit|check_habit|start_timer|cancel_timer",'
-                '"titulo":"<opcional>","minutos":25}}'
-            )
             return types.GenerateContentConfig(
-                system_instruction="\n\n".join(blocks),
+                system_instruction=sys_text,
                 temperature=0.65,
                 max_output_tokens=self._max_output_tokens,
                 response_mime_type="application/json",
             )
         return types.GenerateContentConfig(
-            system_instruction="\n\n".join(blocks),
+            system_instruction=sys_text,
             temperature=0.65,
             max_output_tokens=min(90, self._max_output_tokens),
         )
 
     def _create_chat(self, model: str, history=None):
+        if self._client is None:
+            return None
         return self._client.chats.create(
             model=model,
             config=self._build_config(json_mode=True),
@@ -524,7 +562,117 @@ class GeminiAssistant:
 
     def reset_conversation(self) -> None:
         """Reinicia el historial de la conversación en memoria."""
-        self._chat = self._create_chat(self._active_model)
+        self._history = []
+        if self._client is not None:
+            self._chat = self._create_chat(self._active_model)
+
+    def _append_turn_history(self, user_text: str, model_text: str) -> None:
+        if user_text.strip():
+            self._history.append({"role": "user", "content": user_text.strip()})
+        if model_text.strip():
+            self._history.append({"role": "model", "content": model_text.strip()})
+        if len(self._history) > self._history_limit:
+            self._history = self._history[-self._history_limit :]
+
+    def _build_provider_targets(self) -> list[tuple[str, str, str, str]]:
+        """Ordena proveedores/modelos según LLM_PROVIDER (auto prioriza opciones económicas)."""
+        targets: list[tuple[str, str, str, str]] = []
+        seen: set[tuple[str, str]] = set()
+
+        def add_target(kind: str, model: str, url: str = "", token: str = "") -> None:
+            key = (kind, model)
+            if model and key not in seen:
+                seen.add(key)
+                targets.append((kind, model, url, token))
+
+        def add_groq() -> None:
+            if self._groq_api_key:
+                url = "https://api.groq.com/openai/v1/chat/completions"
+                add_target("openai", self._groq_model, url, self._groq_api_key)
+                if self._groq_model != "llama-3.1-8b-instant":
+                    add_target("openai", "llama-3.1-8b-instant", url, self._groq_api_key)
+
+        def add_deepseek() -> None:
+            if self._deepseek_api_key:
+                url = "https://api.deepseek.com/chat/completions"
+                add_target("openai", self._deepseek_model, url, self._deepseek_api_key)
+
+        def add_custom_openai() -> None:
+            if self._llm_api_key and self._llm_base_url:
+                base = self._llm_base_url
+                url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+                add_target("openai", self._llm_model or "gpt-4o-mini", url, self._llm_api_key)
+
+        def add_gemini() -> None:
+            if self._client is not None:
+                for m in (self._active_model, self._model, *self.FALLBACK_MODELS):
+                    if m:
+                        add_target("gemini", m)
+
+        pref = self._llm_provider
+        if pref == "groq":
+            for fn in (add_groq, add_deepseek, add_custom_openai, add_gemini):
+                fn()
+        elif pref == "deepseek":
+            for fn in (add_deepseek, add_groq, add_custom_openai, add_gemini):
+                fn()
+        elif pref in ("openai", "openai_compat"):
+            for fn in (add_custom_openai, add_groq, add_deepseek, add_gemini):
+                fn()
+        elif pref == "gemini":
+            for fn in (add_gemini, add_groq, add_deepseek, add_custom_openai):
+                fn()
+        else:
+            for fn in (add_groq, add_deepseek, add_custom_openai, add_gemini):
+                fn()
+        return targets
+
+    def _call_openai_compat_sync(
+        self,
+        url: str,
+        token: str,
+        model: str,
+        system_text: str,
+        messages_history: list[dict[str, str]],
+        prompt: str,
+        *,
+        json_mode: bool = True,
+        max_tokens: Optional[int] = None,
+    ) -> tuple[str, int, int]:
+        msgs: list[dict[str, str]] = [{"role": "system", "content": system_text}]
+        for item in messages_history:
+            role = "assistant" if item.get("role") == "model" else "user"
+            content = str(item.get("content", "")).strip()
+            if content:
+                msgs.append({"role": role, "content": content})
+        msgs.append({"role": "user", "content": prompt})
+
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": msgs,
+            "temperature": 0.6,
+            "max_tokens": max_tokens or self._max_output_tokens,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        resp = requests.post(url, json=payload, headers=headers, timeout=14)
+        if resp.status_code == 400 and json_mode:
+            payload.pop("response_format", None)
+            resp = requests.post(url, json=payload, headers=headers, timeout=14)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"{resp.status_code} {resp.text[:240]}")
+
+        data = resp.json()
+        raw_text = str(data["choices"][0]["message"]["content"] or "")
+        usage = data.get("usage") or {}
+        p_tok = int(usage.get("prompt_tokens") or max(1, (len(system_text) + len(prompt)) // 4))
+        c_tok = int(usage.get("completion_tokens") or max(1, len(raw_text) // 4))
+        return raw_text, p_tok, c_tok
 
     @staticmethod
     def _is_retryable_error(exc: Exception) -> bool:
@@ -537,6 +685,7 @@ class GeminiAssistant:
                 "504",
                 "DEADLINE_EXCEEDED",
                 "429",
+                "402",
                 "RESOURCE_EXHAUSTED",
                 "404",
                 "NOT_FOUND",
@@ -548,38 +697,56 @@ class GeminiAssistant:
         )
 
     async def ask(self, prompt: str, time_context: Optional[str] = None) -> AssistantReply:
-        """Envía el texto a Gemini devolviendo texto corto, emoción y conteo de tokens."""
-        candidate_models: list[str] = []
-        for m in (self._active_model, self._model, *self.FALLBACK_MODELS):
-            if m and m not in candidate_models:
-                candidate_models.append(m)
+        """Envía el texto al proveedor LLM activo devolviendo texto corto, emoción y tokens."""
+        targets = self._build_provider_targets()
+        if not targets:
+            raise RuntimeError("No hay ningún proveedor de IA configurado.")
 
-        history = self._chat.get_history()
-        turn_config = self._build_config(
-            f"Fecha/hora local: {time_context}" if time_context else None,
-            json_mode=True,
-        )
+        trimmed_history = self._history[-self._history_limit :]
+        extra_ctx = f"Fecha/hora local: {time_context}" if time_context else None
+        sys_text = self._build_system_text(extra_ctx, json_mode=True)
         last_exc: Exception | None = None
+        gemini_billing_blocked = False
 
-        for model_name in candidate_models:
+        for kind, model_name, url, token in targets:
+            if kind == "gemini" and gemini_billing_blocked:
+                continue
             try:
-                chat = (
-                    self._chat
-                    if model_name == self._active_model
-                    else self._create_chat(model_name, history=history)
-                )
-                response = await asyncio.wait_for(
-                    asyncio.to_thread(chat.send_message, prompt, config=turn_config),
-                    timeout=13.0,
-                )
-                self._chat = chat
-                if model_name != self._active_model:
-                    print(f"[LLM] Cambiando a modelo rápido: {model_name}", flush=True)
-                    self._active_model = model_name
-                raw_text = response.text or ""
+                if kind == "openai":
+                    raw_text, p_tok, c_tok = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            self._call_openai_compat_sync,
+                            url,
+                            token,
+                            model_name,
+                            sys_text,
+                            trimmed_history,
+                            prompt,
+                            json_mode=True,
+                        ),
+                        timeout=15.0,
+                    )
+                else:
+                    turn_config = self._build_config(extra_ctx, json_mode=True)
+                    history_obj = self._build_initial_history(trimmed_history)
+                    chat = self._create_chat(model_name, history=history_obj)
+                    response = await asyncio.wait_for(
+                        asyncio.to_thread(chat.send_message, prompt, config=turn_config),
+                        timeout=13.0,
+                    )
+                    self._chat = chat
+                    if model_name != self._active_model:
+                        self._active_model = model_name
+                    raw_text = response.text or ""
+                    p_tok, c_tok = _extract_token_counts(response, prompt, raw_text)
+
+                if self._active_target != (kind, model_name):
+                    print(f"[LLM] Activo: {kind}/{model_name}", flush=True)
+                    self._active_target = (kind, model_name)
+
                 texto, raw_emocion, accion = _parse_structured_reply(raw_text)
                 emocion = _infer_natural_emotion(prompt, texto, raw_emocion)
-                p_tok, c_tok = _extract_token_counts(response, prompt, raw_text)
+                self._append_turn_history(prompt, texto)
                 return AssistantReply(
                     texto=texto,
                     emocion=emocion,
@@ -590,13 +757,16 @@ class GeminiAssistant:
                 )
             except Exception as exc:
                 last_exc = exc
-                print(f"[LLM] {model_name} falló ({type(exc).__name__}): {str(exc)[:120]}", flush=True)
+                err_str = str(exc)
+                if kind == "gemini" and ("402" in err_str or "prepayment" in err_str.lower()):
+                    gemini_billing_blocked = True
+                print(f"[LLM] {kind}/{model_name} falló ({type(exc).__name__}): {err_str[:120]}", flush=True)
                 if not isinstance(exc, asyncio.TimeoutError) and not self._is_retryable_error(exc):
                     raise
 
         if last_exc is not None:
             raise last_exc
-        raise RuntimeError("No se pudo obtener respuesta de Gemini.")
+        raise RuntimeError("No se pudo obtener respuesta del modelo.")
 
     async def generate_greeting(
         self,
@@ -617,22 +787,44 @@ class GeminiAssistant:
                 "una sola vez en 1 o 2 oraciones muy cortas."
             )
 
-        turn_config = self._build_config(
-            f"Fecha/hora local: {time_context}" if time_context else None,
-            json_mode=False,
-        )
-        try:
-            response = await asyncio.to_thread(
-                self._client.models.generate_content,
-                model=self._model,
-                contents=prompt,
-                config=turn_config,
-            )
-            text = _clean_for_speech(response.text or "")
-            if text:
-                return text
-        except Exception:
-            pass
+        extra_ctx = f"Fecha/hora local: {time_context}" if time_context else None
+        sys_text = self._build_system_text(extra_ctx, json_mode=False)
+        targets = self._build_provider_targets()
+        if targets:
+            kind, model_name, url, token = targets[0]
+            try:
+                if kind == "openai":
+                    raw_text, _, _ = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            self._call_openai_compat_sync,
+                            url,
+                            token,
+                            model_name,
+                            sys_text,
+                            [],
+                            prompt,
+                            json_mode=False,
+                            max_tokens=min(90, self._max_output_tokens),
+                        ),
+                        timeout=10.0,
+                    )
+                    text = _clean_for_speech(raw_text)
+                else:
+                    turn_config = self._build_config(extra_ctx, json_mode=False)
+                    response = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            self._client.models.generate_content,
+                            model=model_name,
+                            contents=prompt,
+                            config=turn_config,
+                        ),
+                        timeout=10.0,
+                    )
+                    text = _clean_for_speech(response.text or "")
+                if text:
+                    return text
+            except Exception:
+                pass
 
         if is_returning:
             return f"¡Hola de nuevo, {first_name}! Soy Chuzy. ¿En qué te ayudo hoy?"

@@ -164,12 +164,21 @@ class AssistantOrchestrator:
             custom_notes=user.custom_notes,
             initial_messages=history,
             max_output_tokens=self.settings.max_output_tokens,
+            history_limit=self.settings.history_limit,
+            llm_provider=self.settings.llm_provider,
+            groq_api_key=self.settings.groq_api_key,
+            groq_model=self.settings.groq_model,
+            deepseek_api_key=self.settings.deepseek_api_key,
+            deepseek_model=self.settings.deepseek_model,
+            llm_api_key=self.settings.llm_api_key,
+            llm_base_url=self.settings.llm_base_url,
+            llm_model=self.settings.llm_model,
         )
 
     def _get_or_create_session(self, user: UserRecord, client_id: str) -> ClientVoiceSession:
         session = self._sessions.get(client_id)
         if session is None or session.user.id != user.id:
-            history = self.store.get_recent_messages(user.id, limit=24)
+            history = self.store.get_recent_messages(user.id, limit=self.settings.history_limit)
             llm = self._create_user_llm(user, history)
             tts = TextToSpeechPlayer(
                 voice=self.settings.tts_voice,
@@ -313,7 +322,7 @@ class AssistantOrchestrator:
                                 if self.audio_mode == "browser":
                                     audio_bytes, mime_type = await session.tts.synthesize(notice_text)
                                     if audio_bytes:
-                                        if not session.tts.last_from_cache:
+                                        if not session.tts.last_from_cache and session.tts.last_provider == "gemini":
                                             self.store.record_usage(user_id, tts_chars=len(notice_text))
                                         await self.hub.send_event(
                                             cid,
@@ -529,10 +538,14 @@ class AssistantOrchestrator:
     @staticmethod
     def _format_hud_error(exc: Exception) -> str:
         detail = str(exc).strip()
+        if "402" in detail or "prepayment" in detail.lower():
+            return "Créditos de IA agotados (402). Configura Groq/DeepSeek o recarga AI Studio"
+        if "429" in detail or "RESOURCE_EXHAUSTED" in detail:
+            return "Cuota temporal de IA alcanzada (429). Intenta en un momento"
         if "503" in detail or "UNAVAILABLE" in detail:
-            return "Gemini está saturado temporalmente (503). Intenta de nuevo"
+            return "El modelo está saturado temporalmente (503). Intenta de nuevo"
         if "504" in detail or "DEADLINE_EXCEEDED" in detail:
-            return "Gemini tardó demasiado (504). Intenta de nuevo"
+            return "El modelo tardó demasiado (504). Intenta de nuevo"
         if not detail:
             return "Ocurrió un error. Revisa la consola y vuelve a intentar"
         return detail if len(detail) <= 95 else f"{detail[:92]}..."
@@ -558,7 +571,7 @@ class AssistantOrchestrator:
             try:
                 if self.audio_mode == "browser":
                     audio_bytes, mime_type = await session.tts.synthesize(greeting)
-                    if not session.tts.last_from_cache and audio_bytes:
+                    if not session.tts.last_from_cache and audio_bytes and session.tts.last_provider == "gemini":
                         self.store.record_usage(user.id, tts_chars=len(greeting))
                     if audio_bytes:
                         await self.hub.set_state(cid, "speaking", 0.0, greeting)
@@ -794,7 +807,7 @@ class AssistantOrchestrator:
         """Endpoint REST liviano para hardware IoT (ESP32-S3 / Raspberry Pi)."""
         llm = self._device_llms.get(user.id)
         if llm is None:
-            history = self.store.get_recent_messages(user.id, limit=16)
+            history = self.store.get_recent_messages(user.id, limit=self.settings.history_limit)
             llm = self._create_user_llm(user, history)
             self._device_llms[user.id] = llm
         else:
@@ -854,7 +867,7 @@ class AssistantOrchestrator:
                 session.tts.synthesize(reply_obj.texto),
                 timeout=28.0,
             )
-            if not session.tts.last_from_cache and audio_bytes:
+            if not session.tts.last_from_cache and audio_bytes and session.tts.last_provider == "gemini":
                 self.store.record_usage(user.id, tts_chars=len(reply_obj.texto))
                 usage = self._usage_summary(user.id)
 
@@ -982,7 +995,7 @@ class AssistantOrchestrator:
                         stop_event=session.stop_event,
                         on_level=level_cb,
                     )
-                    if not session.tts.last_from_cache and reply_obj.texto:
+                    if not session.tts.last_from_cache and reply_obj.texto and session.tts.last_provider == "gemini":
                         self.store.record_usage(user.id, tts_chars=len(reply_obj.texto))
 
                     if (
@@ -1058,10 +1071,11 @@ def _print_banner(settings: Settings, orchestrator: AssistantOrchestrator) -> st
     db_desc = "PostgreSQL (Neon)" if orchestrator.store.backend == "postgres" else settings.db_path
 
     print("=" * 56, flush=True)
-    print("  Chuzy — Asistente de Voz LOOI con Gemini", flush=True)
+    print("  Chuzy — Asistente de Voz LOOI Optimizado", flush=True)
+    print(f"  Proveedor IA/TTS: LLM={settings.llm_provider} | TTS={settings.tts_provider}", flush=True)
     print(f"  Modo de audio   : {orchestrator.audio_mode}", flush=True)
     print(f"  Base de datos   : {db_desc}", flush=True)
-    print(f"  Límite diario   : {settings.daily_message_limit} msg/día | {settings.max_output_tokens} tok", flush=True)
+    print(f"  Límite diario   : {settings.daily_message_limit} msg/día | ctx={settings.history_limit} | max={settings.max_output_tokens} tok", flush=True)
     print(f"  Bind HTTP/WS    : {settings.host}:{settings.port}", flush=True)
     print(f"  PC (Windows 11) : {local_url}", flush=True)
     print(f"  Red local/Móvil : {lan_url}", flush=True)
