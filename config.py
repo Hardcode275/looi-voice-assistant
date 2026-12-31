@@ -34,7 +34,7 @@ class Settings:
     gemini_model: str = "gemini-3.1-flash-lite"
     llm_provider: str = "auto"
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-20b"
     deepseek_api_key: str = ""
     deepseek_model: str = "deepseek-chat"
     llm_api_key: str = ""
@@ -122,7 +122,7 @@ class Settings:
             gemini_model=_clean_env("GEMINI_MODEL", "gemini-3.1-flash-lite") or "gemini-3.1-flash-lite",
             llm_provider=llm_provider,
             groq_api_key=groq_api_key,
-            groq_model=_clean_env("GROQ_MODEL", "llama-3.3-70b-versatile") or "llama-3.3-70b-versatile",
+            groq_model=_clean_env("GROQ_MODEL", "openai/gpt-oss-20b") or "openai/gpt-oss-20b",
             deepseek_api_key=deepseek_api_key,
             deepseek_model=_clean_env("DEEPSEEK_MODEL", "deepseek-chat") or "deepseek-chat",
             llm_api_key=llm_api_key,

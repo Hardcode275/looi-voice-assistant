@@ -426,6 +426,17 @@ class GeminiAssistant:
         "gemini-3.5-flash",
         "gemini-3.1-flash-lite-preview",
     )
+    GROQ_FALLBACK_MODELS = (
+        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-120b",
+    )
+    _DEPRECATED_GROQ_MODELS = {
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
+        "llama3-70b-8192",
+        "llama3-8b-8192",
+    }
 
     def __init__(
         self,
@@ -439,7 +450,7 @@ class GeminiAssistant:
         history_limit: int = 8,
         llm_provider: str = "auto",
         groq_api_key: str = "",
-        groq_model: str = "llama-3.3-70b-versatile",
+        groq_model: str = "openai/gpt-oss-20b",
         deepseek_api_key: str = "",
         deepseek_model: str = "deepseek-chat",
         llm_api_key: str = "",
@@ -467,7 +478,8 @@ class GeminiAssistant:
 
         self._llm_provider = (llm_provider or "auto").strip().lower()
         self._groq_api_key = groq_api_key.strip()
-        self._groq_model = groq_model.strip() or "llama-3.3-70b-versatile"
+        raw_groq = groq_model.strip() or "openai/gpt-oss-20b"
+        self._groq_model = "openai/gpt-oss-20b" if raw_groq in self._DEPRECATED_GROQ_MODELS else raw_groq
         self._deepseek_api_key = deepseek_api_key.strip()
         self._deepseek_model = deepseek_model.strip() or "deepseek-chat"
         self._llm_api_key = llm_api_key.strip()
@@ -591,8 +603,8 @@ class GeminiAssistant:
             if self._groq_api_key:
                 url = "https://api.groq.com/openai/v1/chat/completions"
                 add_target("openai", self._groq_model, url, self._groq_api_key, "groq")
-                if self._groq_model != "llama-3.1-8b-instant":
-                    add_target("openai", "llama-3.1-8b-instant", url, self._groq_api_key, "groq")
+                for gm in self.GROQ_FALLBACK_MODELS:
+                    add_target("openai", gm, url, self._groq_api_key, "groq")
 
         def add_deepseek() -> None:
             if self._deepseek_api_key:
@@ -649,12 +661,15 @@ class GeminiAssistant:
                 msgs.append({"role": role, "content": content})
         msgs.append({"role": "user", "content": prompt})
 
+        eff_max_tokens = max_tokens or self._max_output_tokens
         payload: dict[str, Any] = {
             "model": model,
             "messages": msgs,
             "temperature": 0.6,
-            "max_tokens": max_tokens or self._max_output_tokens,
+            "max_tokens": max(eff_max_tokens, 160) if "gpt-oss" in model.lower() else eff_max_tokens,
         }
+        if "gpt-oss" in model.lower():
+            payload["reasoning_effort"] = "low"
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
