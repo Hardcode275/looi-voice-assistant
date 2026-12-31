@@ -759,6 +759,7 @@ class AssistantOrchestrator:
                 prompt_tokens=0,
                 completion_tokens=0,
                 source="local_router",
+                provider="local",
                 accion=local_hit.accion,
             )
             return reply, self._usage_summary(user.id)
@@ -818,6 +819,7 @@ class AssistantOrchestrator:
             "texto": reply.texto,
             "emocion": reply.emocion,
             "source": "llm" if reply.source == "llm" else "local_router",
+            "provider": reply.provider or reply.source,
             "usage": {
                 "used_today": usage["used_today"],
                 "limit_today": usage["limit_today"],
@@ -896,6 +898,8 @@ class AssistantOrchestrator:
                     "user_text": user_text,
                     "emotion": reply_obj.emocion,
                     "source": reply_obj.source,
+                    "provider": reply_obj.provider or reply_obj.source,
+                    "tts_provider": session.tts.last_provider,
                     "expect_followup": self._reply_expects_followup(reply_obj.texto),
                     "usage": {
                         "used_today": usage["used_today"],
@@ -969,8 +973,9 @@ class AssistantOrchestrator:
                     await self.hub.set_state(cid, "thinking", 0.0, "Pensando...")
 
                     reply_obj, usage = await self.process_text_turn(user, session.llm, user_text)
+                    prov_label = reply_obj.provider or reply_obj.source
                     print(
-                        f"[Chuzy ({reply_obj.source}/{reply_obj.emocion}) -> {user.username}]: {reply_obj.texto}"
+                        f"[Chuzy ({prov_label}/{reply_obj.emocion}) -> {user.username}]: {reply_obj.texto}"
                     )
 
                     await self.hub.send_event(
@@ -981,6 +986,8 @@ class AssistantOrchestrator:
                             "text": reply_obj.texto,
                             "emotion": reply_obj.emocion,
                             "source": reply_obj.source,
+                            "provider": prov_label,
+                            "tts_provider": self.settings.tts_provider,
                             "usage": {
                                 "used_today": usage["used_today"],
                                 "limit_today": usage["limit_today"],

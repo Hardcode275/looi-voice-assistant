@@ -235,6 +235,7 @@ class TextToSpeechPlayer:
                 mp3_bytes = await asyncio.wait_for(self._synthesize_edge_mp3(text, voice_name), timeout=12.0)
                 if mp3_bytes:
                     self.last_provider = "edge"
+                    print(f"[TTS] Edge ({voice_name})", flush=True)
                     self._put_cached_audio(cache_key_voice, text, mp3_bytes, "audio/mpeg")
                     return mp3_bytes, "audio/mpeg"
             except Exception as exc:

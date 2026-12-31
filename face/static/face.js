@@ -266,11 +266,20 @@
 
   setInterval(renderTimerBadge, 500);
 
-  function applyUsageBadge(usage) {
+  let lastProviderBadge = "";
+  let lastTtsBadge = "";
+
+  function applyUsageBadge(usage, providerName = "", ttsName = "") {
+    if (providerName) lastProviderBadge = String(providerName).split(":")[0];
+    if (ttsName) lastTtsBadge = String(ttsName);
     if (!usagePill || !usage) return;
     const used = Number(usage.used_today ?? 0);
     const limit = Number(usage.limit_today ?? 50);
-    usagePill.textContent = `${used}/${limit}`;
+    usagePill.textContent = lastProviderBadge ? `${used}/${limit} · ${lastProviderBadge}` : `${used}/${limit}`;
+    const details = [`Consultas hoy: ${used}/${limit}`];
+    if (lastProviderBadge) details.push(`IA: ${lastProviderBadge}`);
+    if (lastTtsBadge) details.push(`Voz: ${lastTtsBadge}`);
+    usagePill.title = details.join(" | ");
   }
 
   function syncCaptionsUi() {
@@ -1859,14 +1868,14 @@
         }
         if (msg.type === "turn_meta") {
           markUserInteraction(true);
-          if (msg.usage) applyUsageBadge(msg.usage);
+          if (msg.usage) applyUsageBadge(msg.usage, msg.provider || "", msg.tts_provider || "");
           if (msg.emotion) setEmotionHint(msg.emotion);
           showCaptions(msg.user_text || "", msg.text || "");
           return;
         }
         if (msg.type === "speak_audio" && msg.audio_b64) {
           markUserInteraction(true);
-          if (msg.usage) applyUsageBadge(msg.usage);
+          if (msg.usage) applyUsageBadge(msg.usage, msg.provider || "", msg.tts_provider || "");
           if (msg.emotion) setEmotionHint(msg.emotion);
           showCaptions(msg.user_text || "", msg.text || "");
           playBrowserAudio(

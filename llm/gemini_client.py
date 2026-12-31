@@ -77,6 +77,7 @@ class AssistantReply:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     source: str = "llm"
+    provider: str = ""
     accion: Optional[dict[str, Any]] = None
 
 
@@ -574,40 +575,41 @@ class GeminiAssistant:
         if len(self._history) > self._history_limit:
             self._history = self._history[-self._history_limit :]
 
-    def _build_provider_targets(self) -> list[tuple[str, str, str, str]]:
+    def _build_provider_targets(self) -> list[tuple[str, str, str, str, str]]:
         """Ordena proveedores/modelos según LLM_PROVIDER (auto prioriza opciones económicas)."""
-        targets: list[tuple[str, str, str, str]] = []
+        targets: list[tuple[str, str, str, str, str]] = []
         seen: set[tuple[str, str]] = set()
 
-        def add_target(kind: str, model: str, url: str = "", token: str = "") -> None:
-            key = (kind, model)
+        def add_target(kind: str, model: str, url: str = "", token: str = "", label: str = "") -> None:
+            tag = label or kind
+            key = (tag, model)
             if model and key not in seen:
                 seen.add(key)
-                targets.append((kind, model, url, token))
+                targets.append((kind, model, url, token, tag))
 
         def add_groq() -> None:
             if self._groq_api_key:
                 url = "https://api.groq.com/openai/v1/chat/completions"
-                add_target("openai", self._groq_model, url, self._groq_api_key)
+                add_target("openai", self._groq_model, url, self._groq_api_key, "groq")
                 if self._groq_model != "llama-3.1-8b-instant":
-                    add_target("openai", "llama-3.1-8b-instant", url, self._groq_api_key)
+                    add_target("openai", "llama-3.1-8b-instant", url, self._groq_api_key, "groq")
 
         def add_deepseek() -> None:
             if self._deepseek_api_key:
                 url = "https://api.deepseek.com/chat/completions"
-                add_target("openai", self._deepseek_model, url, self._deepseek_api_key)
+                add_target("openai", self._deepseek_model, url, self._deepseek_api_key, "deepseek")
 
         def add_custom_openai() -> None:
             if self._llm_api_key and self._llm_base_url:
                 base = self._llm_base_url
                 url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
-                add_target("openai", self._llm_model or "gpt-4o-mini", url, self._llm_api_key)
+                add_target("openai", self._llm_model or "gpt-4o-mini", url, self._llm_api_key, "openai")
 
         def add_gemini() -> None:
             if self._client is not None:
                 for m in (self._active_model, self._model, *self.FALLBACK_MODELS):
                     if m:
-                        add_target("gemini", m)
+                        add_target("gemini", m, "", "", "gemini")
 
         pref = self._llm_provider
         if pref == "groq":
@@ -708,7 +710,7 @@ class GeminiAssistant:
         last_exc: Exception | None = None
         gemini_billing_blocked = False
 
-        for kind, model_name, url, token in targets:
+        for kind, model_name, url, token, label in targets:
             if kind == "gemini" and gemini_billing_blocked:
                 continue
             try:
@@ -740,9 +742,9 @@ class GeminiAssistant:
                     raw_text = response.text or ""
                     p_tok, c_tok = _extract_token_counts(response, prompt, raw_text)
 
-                if self._active_target != (kind, model_name):
-                    print(f"[LLM] Activo: {kind}/{model_name}", flush=True)
-                    self._active_target = (kind, model_name)
+                if self._active_target != (label, model_name):
+                    print(f"[LLM] Activo: {label}/{model_name}", flush=True)
+                    self._active_target = (label, model_name)
 
                 texto, raw_emocion, accion = _parse_structured_reply(raw_text)
                 emocion = _infer_natural_emotion(prompt, texto, raw_emocion)
@@ -753,6 +755,7 @@ class GeminiAssistant:
                     prompt_tokens=p_tok,
                     completion_tokens=c_tok,
                     source="llm",
+                    provider=f"{label}:{model_name}",
                     accion=accion,
                 )
             except Exception as exc:
@@ -760,7 +763,7 @@ class GeminiAssistant:
                 err_str = str(exc)
                 if kind == "gemini" and ("402" in err_str or "prepayment" in err_str.lower()):
                     gemini_billing_blocked = True
-                print(f"[LLM] {kind}/{model_name} falló ({type(exc).__name__}): {err_str[:120]}", flush=True)
+                print(f"[LLM] {label}/{model_name} falló ({type(exc).__name__}): {err_str[:120]}", flush=True)
                 if not isinstance(exc, asyncio.TimeoutError) and not self._is_retryable_error(exc):
                     raise
 
@@ -791,7 +794,7 @@ class GeminiAssistant:
         sys_text = self._build_system_text(extra_ctx, json_mode=False)
         targets = self._build_provider_targets()
         if targets:
-            kind, model_name, url, token = targets[0]
+            kind, model_name, url, token, label = targets[0]
             try:
                 if kind == "openai":
                     raw_text, _, _ = await asyncio.wait_for(
