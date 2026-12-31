@@ -102,10 +102,13 @@
   const profileHatSelect = document.getElementById("profile-hat");
   const profileMustacheSelect = document.getElementById("profile-mustache");
   const profileVisorSelect = document.getElementById("profile-visor");
+  const profileLocationInput = document.getElementById("profile-location");
+  const profileDetectLocBtn = document.getElementById("profile-detect-location-btn");
   const profileMsg = document.getElementById("profile-msg");
   const clearHistoryBtn = document.getElementById("clear-history-btn");
 
   const TOKEN_STORAGE_KEY = "chuzy_device_token";
+  const GEO_CACHE_KEY = "chuzy_geo_cache";
   const USERNAME_STORAGE_KEY = "chuzy_saved_username";
   const CAPTIONS_STORAGE_KEY = "chuzy_captions_enabled";
   const COLOR_STORAGE_KEY = "chuzy_face_color";
@@ -1184,12 +1187,15 @@
     try {
       tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
     } catch (_) {}
+    const cachedGeo = getCachedGeo();
     ws.send(JSON.stringify({
       action: "browser_audio",
       pcm_b64: pcmB64,
       sample_rate: TARGET_SAMPLE_RATE,
       timezone: tzName,
       utc_offset_minutes: new Date().getTimezoneOffset(),
+      location_lat: cachedGeo ? cachedGeo.lat : undefined,
+      location_lon: cachedGeo ? cachedGeo.lon : undefined,
     }));
   }
 
@@ -1864,6 +1870,10 @@
     applyThemeHat(user.face_hat || DEFAULT_FACE_HAT, true);
     applyThemeMustache(user.face_mustache || DEFAULT_FACE_MUSTACHE, true);
     applyThemeVisor(user.face_visor || DEFAULT_FACE_VISOR, true);
+    if (profileLocationInput) {
+      profileLocationInput.value = user.location_name || "";
+    }
+    syncGrantedGeolocationSilently();
     try {
       if (user && user.username && user.auth_provider === "local") {
         localStorage.setItem(USERNAME_STORAGE_KEY, user.username);
@@ -1905,6 +1915,9 @@
     applyThemeHat(currentUser.face_hat || userFaceHat, true);
     applyThemeMustache(currentUser.face_mustache || userFaceMustache, true);
     applyThemeVisor(currentUser.face_visor || userFaceVisor, true);
+    if (profileLocationInput) {
+      profileLocationInput.value = currentUser.location_name || "";
+    }
     profileMsg.classList.add("hidden");
     profileOverlay.classList.remove("hidden");
     syncWakeWordState();
@@ -2079,10 +2092,124 @@
     event.stopPropagation();
   });
 
+  function getCachedGeo() {
+    try {
+      const raw = localStorage.getItem(GEO_CACHE_KEY);
+      if (!raw) return null;
+      const obj = JSON.parse(raw);
+      if (obj && Number.isFinite(obj.lat) && Number.isFinite(obj.lon)) {
+        return { lat: Number(obj.lat), lon: Number(obj.lon) };
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function saveCachedGeo(lat, lon) {
+    try {
+      localStorage.setItem(GEO_CACHE_KEY, JSON.stringify({ lat, lon }));
+    } catch (_) {}
+  }
+
+  function syncGrantedGeolocationSilently() {
+    if (!navigator.geolocation || !navigator.permissions || !navigator.permissions.query) return;
+    navigator.permissions
+      .query({ name: "geolocation" })
+      .then((perm) => {
+        if (perm.state !== "granted") return;
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            const lat = Number(pos.coords.latitude.toFixed(5));
+            const lon = Number(pos.coords.longitude.toFixed(5));
+            saveCachedGeo(lat, lon);
+            if (currentUser && !currentUser.location_name) {
+              try {
+                const res = await apiJson("/api/location", {
+                  method: "POST",
+                  body: JSON.stringify({ lat, lon }),
+                });
+                if (res && res.user) {
+                  currentUser = res.user;
+                  if (profileLocationInput) {
+                    profileLocationInput.value = currentUser.location_name || "";
+                  }
+                  if (res.session_token) {
+                    saveSessionToken(res.session_token, true);
+                  }
+                }
+              } catch (_) {}
+            }
+          },
+          () => {},
+          { maximumAge: 600000, timeout: 5000 }
+        );
+      })
+      .catch(() => {});
+  }
+
+  if (profileDetectLocBtn) {
+    profileDetectLocBtn.addEventListener("click", () => {
+      if (!navigator.geolocation) {
+        profileMsg.textContent = "Tu navegador no soporta detección GPS. Escribe tu ciudad manualmente.";
+        profileMsg.classList.remove("hidden");
+        return;
+      }
+      profileDetectLocBtn.disabled = true;
+      profileDetectLocBtn.textContent = "Buscando...";
+      profileMsg.classList.add("hidden");
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const lat = Number(pos.coords.latitude.toFixed(5));
+          const lon = Number(pos.coords.longitude.toFixed(5));
+          saveCachedGeo(lat, lon);
+          try {
+            const res = await apiJson("/api/location", {
+              method: "POST",
+              body: JSON.stringify({ lat, lon }),
+            });
+            currentUser = res.user;
+            if (profileLocationInput) {
+              profileLocationInput.value = currentUser.location_name || "";
+            }
+            if (res.session_token) {
+              const stayInSessionOnly = (() => {
+                try {
+                  return Boolean(sessionStorage.getItem(TOKEN_STORAGE_KEY)) && !localStorage.getItem(TOKEN_STORAGE_KEY);
+                } catch (_) {
+                  return false;
+                }
+              })();
+              saveSessionToken(res.session_token, !stayInSessionOnly);
+            }
+            profileMsg.textContent = `Ubicación detectada: ${currentUser.location_name || "guardada"}.`;
+            profileMsg.classList.remove("hidden");
+          } catch (err) {
+            profileMsg.textContent = err.message;
+            profileMsg.classList.remove("hidden");
+          } finally {
+            profileDetectLocBtn.disabled = false;
+            profileDetectLocBtn.textContent = "📍 Detectar";
+          }
+        },
+        () => {
+          profileDetectLocBtn.disabled = false;
+          profileDetectLocBtn.textContent = "📍 Detectar";
+          profileMsg.textContent = "Permite la ubicación o escribe tu ciudad manualmente (ej. San Salvador).";
+          profileMsg.classList.remove("hidden");
+        },
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
+      );
+    });
+  }
+
   profileForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     profileMsg.classList.add("hidden");
     try {
+      const typedLoc = profileLocationInput ? profileLocationInput.value.trim() : "";
+      const sameAsSavedLoc =
+        currentUser &&
+        typedLoc &&
+        typedLoc.toLowerCase() === String(currentUser.location_name || "").trim().toLowerCase();
       const data = await apiJson("/api/profile", {
         method: "PUT",
         body: JSON.stringify({
@@ -2093,6 +2220,9 @@
           face_hat: profileHatSelect ? normalizeFaceHat(profileHatSelect.value) : userFaceHat,
           face_mustache: profileMustacheSelect ? normalizeFaceMustache(profileMustacheSelect.value) : userFaceMustache,
           face_visor: profileVisorSelect ? normalizeFaceVisor(profileVisorSelect.value) : userFaceVisor,
+          location_name: typedLoc,
+          location_lat: sameAsSavedLoc ? currentUser.location_lat : null,
+          location_lon: sameAsSavedLoc ? currentUser.location_lon : null,
         }),
       });
       currentUser = data.user;
@@ -2100,6 +2230,9 @@
       applyThemeHat(currentUser.face_hat || userFaceHat, true);
       applyThemeMustache(currentUser.face_mustache || userFaceMustache, true);
       applyThemeVisor(currentUser.face_visor || userFaceVisor, true);
+      if (profileLocationInput) {
+        profileLocationInput.value = currentUser.location_name || "";
+      }
       if (data.session_token) {
         const stayInSessionOnly = (() => {
           try {
@@ -2555,9 +2688,12 @@
     try {
       tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
     } catch (_) {}
+    const cachedGeo = getCachedGeo();
     sendAction("greet", {
       timezone: tzName,
       utc_offset_minutes: new Date().getTimezoneOffset(),
+      location_lat: cachedGeo ? cachedGeo.lat : undefined,
+      location_lon: cachedGeo ? cachedGeo.lon : undefined,
     });
     if (remote.audioMode === "local") {
       sendAction("set_wake_word", { enabled: wakeEnabled });

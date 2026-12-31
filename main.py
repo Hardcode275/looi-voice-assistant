@@ -22,7 +22,18 @@ from audio import SpeechRecognizer, TextToSpeechPlayer, is_local_audio_available
 from audio.stt import matches_wake_word
 from config import Settings
 from face import FaceHub, create_app
-from llm import AssistantReply, GeminiAssistant, try_local_route
+from llm import (
+    AssistantReply,
+    GeminiAssistant,
+    GeoLocation,
+    detect_ip_location,
+    fetch_live_weather,
+    format_weather_reply,
+    infer_location_from_timezone,
+    resolve_city_coordinates,
+    reverse_geocode_coords,
+    try_local_route,
+)
 from storage import UserRecord, UserStore
 
 
@@ -123,6 +134,10 @@ class ClientVoiceSession:
     wake_enabled: bool = True
     last_level_sent: float = 0.0
     greeted: bool = False
+    timezone: str = ""
+    location_lat: Optional[float] = None
+    location_lon: Optional[float] = None
+    location_name: str = ""
 
 
 class AssistantOrchestrator:
@@ -405,6 +420,7 @@ class AssistantOrchestrator:
                 utc_offset = int(raw_offset) if raw_offset is not None else None
             except (TypeError, ValueError):
                 utc_offset = None
+            self._capture_client_location_meta(session, payload, tz_name)
             session.stop_event.clear()
             session.greeting_task = asyncio.create_task(
                 self._run_greeting_turn(session, tz_name, utc_offset)
@@ -471,6 +487,7 @@ class AssistantOrchestrator:
                 tz_name = str(payload.get("timezone", "") or "").strip()
                 raw_offset = payload.get("utc_offset_minutes")
                 utc_offset = int(raw_offset) if raw_offset is not None else None
+                self._capture_client_location_meta(session, payload, tz_name)
             except Exception:
                 await self.hub.set_state(
                     client_id,
@@ -732,6 +749,131 @@ class AssistantOrchestrator:
             return None, cancelled
         return None, False
 
+    @staticmethod
+    def _capture_client_location_meta(
+        session: ClientVoiceSession,
+        payload: dict[str, Any],
+        tz_name: str,
+    ) -> None:
+        if tz_name:
+            session.timezone = tz_name
+        raw_lat = payload.get("location_lat")
+        raw_lon = payload.get("location_lon")
+        try:
+            if raw_lat is not None and raw_lon is not None:
+                lat_val = float(raw_lat)
+                lon_val = float(raw_lon)
+                if -90.0 <= lat_val <= 90.0 and -180.0 <= lon_val <= 180.0:
+                    session.location_lat = round(lat_val, 5)
+                    session.location_lon = round(lon_val, 5)
+        except (TypeError, ValueError):
+            pass
+
+    async def _resolve_user_geo(
+        self,
+        user: UserRecord,
+        explicit_city: str = "",
+        tz_name: str = "",
+        live_lat: Optional[float] = None,
+        live_lon: Optional[float] = None,
+        client_ip: str = "",
+        session: Optional[ClientVoiceSession] = None,
+    ) -> Optional[GeoLocation]:
+        """Resuelve ubicación real por prioridad: ciudad pedida -> GPS -> perfil -> IP -> zona horaria."""
+        if explicit_city:
+            return await asyncio.to_thread(resolve_city_coordinates, explicit_city)
+
+        eff_lat = live_lat if (live_lat is not None and live_lon is not None) else user.location_lat
+        eff_lon = live_lon if (live_lat is not None and live_lon is not None) else user.location_lon
+        if eff_lat is None or eff_lon is None:
+            if session is not None and session.location_lat is not None and session.location_lon is not None:
+                eff_lat = session.location_lat
+                eff_lon = session.location_lon
+
+        if eff_lat is not None and eff_lon is not None:
+            label = user.location_name or (session.location_name if session else "")
+            if not label:
+                label = await asyncio.to_thread(reverse_geocode_coords, eff_lat, eff_lon)
+                if session is not None:
+                    session.location_name = label
+            return GeoLocation(name=label or "tu ubicación", lat=eff_lat, lon=eff_lon, source="gps")
+
+        if user.location_name:
+            geo = await asyncio.to_thread(resolve_city_coordinates, user.location_name)
+            if geo is not None:
+                return geo
+
+        geo_ip = await asyncio.to_thread(detect_ip_location, client_ip)
+        if geo_ip is not None:
+            return geo_ip
+
+        eff_tz = tz_name or (session.timezone if session else "")
+        if eff_tz:
+            return await asyncio.to_thread(infer_location_from_timezone, eff_tz)
+        return None
+
+    async def _handle_weather_or_location_route(
+        self,
+        local_hit: Any,
+        user: UserRecord,
+        user_text: str,
+        tz_name: str = "",
+        live_lat: Optional[float] = None,
+        live_lon: Optional[float] = None,
+        client_ip: str = "",
+        session: Optional[ClientVoiceSession] = None,
+    ) -> tuple[str, str]:
+        act = local_hit.action
+        explicit_city = str((local_hit.accion or {}).get("titulo", "") or "").strip()
+
+        if act == "set_location" and explicit_city:
+            geo = await asyncio.to_thread(resolve_city_coordinates, explicit_city)
+            if geo is None:
+                return (
+                    f"No encontré la ciudad {explicit_city}. Intenta decir el nombre con tu país o escríbela en Tu perfil.",
+                    "oops",
+                )
+            updated = self.store.update_user_location(user.id, geo.name, geo.lat, geo.lon)
+            if session is not None:
+                session.user = updated
+                session.location_name = geo.name
+                session.location_lat = geo.lat
+                session.location_lon = geo.lon
+            await self.on_profile_updated(updated)
+            return f"Perfecto, guardé tu ubicación en {geo.name}.", "confident"
+
+        geo = await self._resolve_user_geo(
+            user=user,
+            explicit_city=explicit_city if act == "weather" else "",
+            tz_name=tz_name,
+            live_lat=live_lat,
+            live_lon=live_lon,
+            client_ip=client_ip,
+            session=session,
+        )
+
+        if act == "get_location":
+            if geo is None:
+                return (
+                    "Todavía no tengo tu ubicación exacta. Puedes activar Detectar en Tu perfil o decirme en qué ciudad vives.",
+                    "curious",
+                )
+            return f"Según tengo registrado, estás en {geo.name}.", "happy"
+
+        if geo is None:
+            return (
+                "Todavía no sé en qué ciudad estás. Dime en qué ciudad vives o toca Detectar ubicación en Tu perfil para darte el clima exacto.",
+                "curious",
+            )
+
+        weather_data = await asyncio.to_thread(fetch_live_weather, geo.lat, geo.lon)
+        if weather_data is None:
+            return (
+                f"Sé que estás en {geo.name}, pero no pude conectar con el servicio de clima ahora mismo.",
+                "oops",
+            )
+        return format_weather_reply(geo.name, weather_data, user_text)
+
     async def process_text_turn(
         self,
         user: UserRecord,
@@ -739,11 +881,38 @@ class AssistantOrchestrator:
         user_text: str,
         tz_name: str = "",
         utc_offset_minutes: Optional[int] = None,
+        live_lat: Optional[float] = None,
+        live_lon: Optional[float] = None,
+        client_ip: str = "",
+        session: Optional[ClientVoiceSession] = None,
     ) -> tuple[AssistantReply, dict[str, Any]]:
         """Ejecuta enrutador local sin costo -> límite diario -> Gemini LLM y registra uso."""
         now_dt, _ = _resolve_user_datetime(tz_name, utc_offset_minutes)
         local_hit = try_local_route(user_text, now_local=now_dt, display_name=user.display_name)
         if local_hit is not None:
+            if local_hit.action in ("weather", "get_location", "set_location"):
+                w_text, w_emo = await self._handle_weather_or_location_route(
+                    local_hit=local_hit,
+                    user=user,
+                    user_text=user_text,
+                    tz_name=tz_name,
+                    live_lat=live_lat,
+                    live_lon=live_lon,
+                    client_ip=client_ip,
+                    session=session,
+                )
+                self.store.record_usage(user.id, free_local_requests=1)
+                reply = AssistantReply(
+                    texto=w_text,
+                    emocion=w_emo,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    source="local_router",
+                    provider="local",
+                    accion=local_hit.accion,
+                )
+                return reply, self._usage_summary(user.id)
+
             if local_hit.action == "reset":
                 self.store.clear_messages(user.id)
                 llm.reset_conversation()
@@ -779,8 +948,24 @@ class AssistantOrchestrator:
             return reply, self._usage_summary(user.id)
 
         time_context = _format_user_time(tz_name, utc_offset_minutes)
+        loc_context = user.location_name or (session.location_name if session else "") or None
+        if not loc_context:
+            geo_hint = await self._resolve_user_geo(
+                user=user,
+                tz_name=tz_name,
+                live_lat=live_lat,
+                live_lon=live_lon,
+                client_ip=client_ip,
+                session=session,
+            )
+            if geo_hint is not None:
+                loc_context = geo_hint.name
+                if session is not None and not session.location_name:
+                    session.location_name = geo_hint.name
+                    session.location_lat = geo_hint.lat
+                    session.location_lon = geo_hint.lon
         reply = await asyncio.wait_for(
-            llm.ask(user_text, time_context=time_context),
+            llm.ask(user_text, time_context=time_context, location_context=loc_context),
             timeout=18.0,
         )
         if reply.accion:
@@ -804,6 +989,9 @@ class AssistantOrchestrator:
         texto: str,
         tz_name: str = "",
         utc_offset_minutes: Optional[int] = None,
+        location_lat: Optional[float] = None,
+        location_lon: Optional[float] = None,
+        client_ip: str = "",
     ) -> dict[str, Any]:
         """Endpoint REST liviano para hardware IoT (ESP32-S3 / Raspberry Pi)."""
         llm = self._device_llms.get(user.id)
@@ -814,7 +1002,16 @@ class AssistantOrchestrator:
         else:
             llm.update_user_context(user.display_name, user.custom_notes)
 
-        reply, usage = await self.process_text_turn(user, llm, texto, tz_name, utc_offset_minutes)
+        reply, usage = await self.process_text_turn(
+            user,
+            llm,
+            texto,
+            tz_name,
+            utc_offset_minutes,
+            live_lat=location_lat,
+            live_lon=location_lon,
+            client_ip=client_ip,
+        )
         return {
             "texto": reply.texto,
             "emocion": reply.emocion,
@@ -857,7 +1054,15 @@ class AssistantOrchestrator:
             await self.hub.set_state(cid, "thinking", 0.0, "Pensando...")
 
             reply_obj, usage = await self.process_text_turn(
-                user, session.llm, user_text, tz_name, utc_offset_minutes
+                user,
+                session.llm,
+                user_text,
+                tz_name,
+                utc_offset_minutes,
+                live_lat=session.location_lat,
+                live_lon=session.location_lon,
+                client_ip=self.hub.get_client_ip(cid),
+                session=session,
             )
             print(
                 f"[Chuzy ({reply_obj.source}/{reply_obj.emocion}) -> {user.username}]: {reply_obj.texto}",
@@ -972,7 +1177,12 @@ class AssistantOrchestrator:
                     print(f"\n[{user.username}]: {user_text}")
                     await self.hub.set_state(cid, "thinking", 0.0, "Pensando...")
 
-                    reply_obj, usage = await self.process_text_turn(user, session.llm, user_text)
+                    reply_obj, usage = await self.process_text_turn(
+                        user,
+                        session.llm,
+                        user_text,
+                        session=session,
+                    )
                     prov_label = reply_obj.provider or reply_obj.source
                     print(
                         f"[Chuzy ({prov_label}/{reply_obj.emocion}) -> {user.username}]: {reply_obj.texto}"

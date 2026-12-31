@@ -56,6 +56,19 @@ ALLOWED_VISORS = (
 )
 
 
+def normalize_coord(value: Any, min_val: float, max_val: float) -> Optional[float]:
+    """Valida y normaliza una coordenada geográfica (latitud o longitud)."""
+    if value is None or value == "":
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if num != num or num < min_val or num > max_val:
+        return None
+    return round(num, 5)
+
+
 def normalize_face_color(value: Optional[str], fallback: str = DEFAULT_FACE_COLOR) -> str:
     """Valida y normaliza un color hexadecimal #rrggbb en minúsculas."""
     if not value:
@@ -112,6 +125,9 @@ class UserRecord:
     face_hat: str = DEFAULT_FACE_HAT
     face_mustache: str = DEFAULT_FACE_MUSTACHE
     face_visor: str = DEFAULT_FACE_VISOR
+    location_name: str = ""
+    location_lat: Optional[float] = None
+    location_lon: Optional[float] = None
 
     def to_public_dict(self) -> dict[str, object]:
         return {
@@ -127,6 +143,9 @@ class UserRecord:
             "face_hat": self.face_hat,
             "face_mustache": self.face_mustache,
             "face_visor": self.face_visor,
+            "location_name": self.location_name,
+            "location_lat": self.location_lat,
+            "location_lon": self.location_lon,
         }
 
 
@@ -314,6 +333,9 @@ class UserStore:
                         face_hat TEXT NOT NULL DEFAULT 'cap',
                         face_mustache TEXT NOT NULL DEFAULT 'none',
                         face_visor TEXT NOT NULL DEFAULT 'solid',
+                        location_name TEXT NOT NULL DEFAULT '',
+                        location_lat DOUBLE PRECISION,
+                        location_lon DOUBLE PRECISION,
                         created_at TEXT NOT NULL
                     );
                     """,
@@ -398,6 +420,9 @@ class UserStore:
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS face_hat TEXT NOT NULL DEFAULT 'cap';",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS face_mustache TEXT NOT NULL DEFAULT 'none';",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS face_visor TEXT NOT NULL DEFAULT 'solid';",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS location_name TEXT NOT NULL DEFAULT '';",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS location_lat DOUBLE PRECISION;",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS location_lon DOUBLE PRECISION;",
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL;",
                 )
                 ddl_script = "\n".join(stmts)
@@ -442,6 +467,9 @@ class UserStore:
                         face_hat TEXT NOT NULL DEFAULT 'cap',
                         face_mustache TEXT NOT NULL DEFAULT 'none',
                         face_visor TEXT NOT NULL DEFAULT 'solid',
+                        location_name TEXT NOT NULL DEFAULT '',
+                        location_lat DOUBLE PRECISION,
+                        location_lon DOUBLE PRECISION,
                         created_at TEXT NOT NULL
                     );
 
@@ -530,6 +558,9 @@ class UserStore:
                     ("face_hat", "TEXT NOT NULL DEFAULT 'cap'"),
                     ("face_mustache", "TEXT NOT NULL DEFAULT 'none'"),
                     ("face_visor", "TEXT NOT NULL DEFAULT 'solid'"),
+                    ("location_name", "TEXT NOT NULL DEFAULT ''"),
+                    ("location_lat", "REAL"),
+                    ("location_lon", "REAL"),
                 )
                 for col_name, col_def in migrations:
                     if col_name not in existing_cols:
@@ -555,12 +586,16 @@ class UserStore:
             face_hat=normalize_face_hat(str(row["face_hat"] or DEFAULT_FACE_HAT)),
             face_mustache=normalize_face_mustache(str(row["face_mustache"] or DEFAULT_FACE_MUSTACHE)),
             face_visor=normalize_face_visor(str(row["face_visor"] or DEFAULT_FACE_VISOR)),
+            location_name=str(row["location_name"] or ""),
+            location_lat=normalize_coord(row["location_lat"], -90.0, 90.0),
+            location_lon=normalize_coord(row["location_lon"], -180.0, 180.0),
         )
 
     def _select_user_by_id(self, user_id: int) -> Mapping[str, Any]:
         row = self._exec(
             """
-            SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
+            SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider,
+                   face_color, face_hat, face_mustache, face_visor, location_name, location_lat, location_lon
             FROM users
             WHERE id = ?
             """,
@@ -614,7 +649,8 @@ class UserStore:
         with self._lock:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider,
+                       face_color, face_hat, face_mustache, face_visor, location_name, location_lat, location_lon
                 FROM users
                 WHERE username = ?
                 """,
@@ -657,7 +693,8 @@ class UserStore:
         with self._lock:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider,
+                       face_color, face_hat, face_mustache, face_visor, location_name, location_lat, location_lon
                 FROM users
                 WHERE google_sub = ?
                 """,
@@ -720,7 +757,8 @@ class UserStore:
             row = self._exec(
                 """
                 SELECT id, username, display_name, password_hash, tts_voice, custom_notes,
-                       email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
+                       email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor,
+                       location_name, location_lat, location_lon
                 FROM users
                 WHERE username = ?
                 """,
@@ -786,12 +824,16 @@ class UserStore:
         face_hat = normalize_face_hat(str(claims.get("fh", DEFAULT_FACE_HAT)))
         face_mustache = normalize_face_mustache(str(claims.get("fm", DEFAULT_FACE_MUSTACHE)))
         face_visor = normalize_face_visor(str(claims.get("fv", DEFAULT_FACE_VISOR)))
+        location_name = str(claims.get("ln", "") or "").strip()[:120]
+        location_lat = normalize_coord(claims.get("la"), -90.0, 90.0)
+        location_lon = normalize_coord(claims.get("lo"), -180.0, 180.0)
 
         row = None
         if google_sub:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider,
+                       face_color, face_hat, face_mustache, face_visor, location_name, location_lat, location_lon
                 FROM users
                 WHERE google_sub = ?
                 """,
@@ -801,7 +843,8 @@ class UserStore:
         if row is None:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider,
+                       face_color, face_hat, face_mustache, face_visor, location_name, location_lat, location_lon
                 FROM users
                 WHERE username = ?
                 """,
@@ -818,9 +861,10 @@ class UserStore:
             """
             INSERT INTO users (
                 username, display_name, password_hash, tts_voice, custom_notes,
-                email, google_sub, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor, created_at
+                email, google_sub, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor,
+                location_name, location_lat, location_lon, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 username,
@@ -836,6 +880,9 @@ class UserStore:
                 face_hat,
                 face_mustache,
                 face_visor,
+                location_name,
+                location_lat,
+                location_lon,
                 now_iso,
             ),
         )
@@ -848,7 +895,8 @@ class UserStore:
             user_row = self._exec(
                 """
                 SELECT id, username, display_name, tts_voice, custom_notes,
-                       email, google_sub, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor
+                       email, google_sub, avatar_url, auth_provider, face_color, face_hat, face_mustache, face_visor,
+                       location_name, location_lat, location_lon
                 FROM users
                 WHERE id = ?
                 """,
@@ -872,6 +920,9 @@ class UserStore:
                 "fh": normalize_face_hat(str(user_row["face_hat"] or DEFAULT_FACE_HAT)),
                 "fm": normalize_face_mustache(str(user_row["face_mustache"] or DEFAULT_FACE_MUSTACHE)),
                 "fv": normalize_face_visor(str(user_row["face_visor"] or DEFAULT_FACE_VISOR)),
+                "ln": str(user_row["location_name"] or "")[:120],
+                "la": normalize_coord(user_row["location_lat"], -90.0, 90.0),
+                "lo": normalize_coord(user_row["location_lon"], -180.0, 180.0),
                 "exp": int(expires.timestamp()),
                 "jti": secrets.token_urlsafe(12),
             }
@@ -904,7 +955,8 @@ class UserStore:
             row = self._exec(
                 """
                 SELECT u.id, u.username, u.display_name, u.tts_voice, u.custom_notes,
-                       u.email, u.avatar_url, u.auth_provider, u.face_color, u.face_hat, u.face_mustache, u.face_visor, s.expires_at
+                       u.email, u.avatar_url, u.auth_provider, u.face_color, u.face_hat, u.face_mustache, u.face_visor,
+                       u.location_name, u.location_lat, u.location_lon, s.expires_at
                 FROM sessions s
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token = ?
@@ -967,6 +1019,9 @@ class UserStore:
         face_hat: Optional[str] = None,
         face_mustache: Optional[str] = None,
         face_visor: Optional[str] = None,
+        location_name: Optional[str] = None,
+        location_lat: Optional[float] = None,
+        location_lon: Optional[float] = None,
     ) -> UserRecord:
         clean_name = display_name.strip()[:48]
         if not clean_name:
@@ -999,6 +1054,11 @@ class UserStore:
             if candidate_visor not in ALLOWED_VISORS:
                 raise ValueError("Línea del óvalo inválida.")
             clean_visor = candidate_visor
+        clean_loc_name: Optional[str] = None
+        if location_name is not None:
+            clean_loc_name = location_name.strip()[:120]
+        clean_lat = normalize_coord(location_lat, -90.0, 90.0)
+        clean_lon = normalize_coord(location_lon, -180.0, 180.0)
 
         with self._lock:
             set_clauses = ["display_name = ?", "tts_voice = ?", "custom_notes = ?"]
@@ -1015,10 +1075,43 @@ class UserStore:
             if clean_visor is not None:
                 set_clauses.append("face_visor = ?")
                 params.append(clean_visor)
+            if clean_loc_name is not None:
+                set_clauses.append("location_name = ?")
+                params.append(clean_loc_name)
+                if clean_loc_name == "" and clean_lat is None and clean_lon is None:
+                    set_clauses.append("location_lat = NULL")
+                    set_clauses.append("location_lon = NULL")
+            if clean_lat is not None and clean_lon is not None:
+                set_clauses.append("location_lat = ?")
+                params.append(clean_lat)
+                set_clauses.append("location_lon = ?")
+                params.append(clean_lon)
             params.append(user_id)
             self._exec(
                 f"UPDATE users SET {', '.join(set_clauses)} WHERE id = ?",
                 tuple(params),
+                commit=True,
+            )
+            return self._row_to_user(self._select_user_by_id(user_id))
+
+    def update_user_location(
+        self,
+        user_id: int,
+        location_name: str,
+        location_lat: Optional[float] = None,
+        location_lon: Optional[float] = None,
+    ) -> UserRecord:
+        clean_name = location_name.strip()[:120]
+        clean_lat = normalize_coord(location_lat, -90.0, 90.0)
+        clean_lon = normalize_coord(location_lon, -180.0, 180.0)
+        with self._lock:
+            self._exec(
+                """
+                UPDATE users
+                SET location_name = ?, location_lat = ?, location_lon = ?
+                WHERE id = ?
+                """,
+                (clean_name, clean_lat, clean_lon, user_id),
                 commit=True,
             )
             return self._row_to_user(self._select_user_by_id(user_id))

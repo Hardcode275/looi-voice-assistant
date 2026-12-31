@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=24" />
+  <link rel="stylesheet" href="/static/style.css?v=25" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -411,6 +411,22 @@
             </div>
           </div>
 
+          <div class="field-label">
+            <span>Tu ubicación (para clima real)</span>
+            <div class="profile-location-row">
+              <input
+                id="profile-location"
+                type="text"
+                maxlength="120"
+                placeholder="Ej. San Salvador, El Salvador"
+                aria-label="Tu ciudad o ubicación"
+              />
+              <button id="profile-detect-location-btn" class="ghost-mini-btn location-detect-btn" type="button">
+                📍 Detectar
+              </button>
+            </div>
+          </div>
+
           <label class="field-label">
             Lo que Chuzy debe recordar de ti
             <textarea id="profile-notes" rows="3" maxlength="500" placeholder="Ej. Me gusta el desarrollo en Python, prefiero respuestas directas y vivo en México."></textarea>
@@ -427,6 +443,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=37"></script>
+  <script src="/static/face.js?v=38"></script>
 </body>
 </html>

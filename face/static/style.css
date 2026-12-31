@@ -869,6 +869,23 @@ body {
   margin-top: 4px;
 }
 
+.profile-location-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.profile-location-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.location-detect-btn {
+  margin-left: 0;
+  flex-shrink: 0;
+  padding: 8px 12px;
+}
+
 .ghost-mini-btn {
   margin-left: auto;
   padding: 5px 10px;

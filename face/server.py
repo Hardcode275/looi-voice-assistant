@@ -46,6 +46,15 @@ class ProfileUpdateRequest(BaseModel):
     face_hat: Optional[str] = None
     face_mustache: Optional[str] = None
     face_visor: Optional[str] = None
+    location_name: Optional[str] = None
+    location_lat: Optional[float] = None
+    location_lon: Optional[float] = None
+
+
+class LocationSaveRequest(BaseModel):
+    lat: float
+    lon: float
+    location_name: Optional[str] = None
 
 
 class ChatApiRequest(BaseModel):
@@ -53,6 +62,8 @@ class ChatApiRequest(BaseModel):
     device_id: str = ""
     timezone: str = ""
     utc_offset_minutes: Optional[int] = None
+    location_lat: Optional[float] = None
+    location_lon: Optional[float] = None
 
 
 class TaskCreateRequest(BaseModel):
@@ -97,6 +108,26 @@ class _AuthRateLimiter:
         return True
 
 
+def _extract_client_ip(conn: Any) -> str:
+    """Obtiene la IP real del cliente considerando proxies (Render) o conexión directa."""
+    try:
+        headers = conn.headers
+        xff = str(headers.get("x-forwarded-for", "") or "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+        xri = str(headers.get("x-real-ip", "") or "").strip()
+        if xri:
+            return xri
+    except Exception:
+        pass
+    try:
+        if conn.client and conn.client.host:
+            return str(conn.client.host).strip()
+    except Exception:
+        pass
+    return ""
+
+
 class FaceHub:
     """Administra conexiones WebSocket y estado visual aislado por cliente."""
 
@@ -104,10 +135,18 @@ class FaceHub:
         self._clients: dict[str, WebSocket] = {}
         self._client_user: dict[str, int] = {}
         self._client_session: dict[str, str] = {}
+        self._client_ips: dict[str, str] = {}
         self._client_states: dict[str, dict[str, Any]] = {}
         self._user_clients: dict[int, set[str]] = {}
         self._session_clients: dict[str, set[str]] = {}
         self.audio_mode: str = audio_mode
+
+    def get_client_ip(self, client_id: str) -> str:
+        return self._client_ips.get(client_id, "")
+
+    def set_client_ip(self, client_id: str, client_ip: str) -> None:
+        if client_ip:
+            self._client_ips[client_id] = client_ip
 
     @staticmethod
     def _default_state() -> dict[str, Any]:
@@ -138,6 +177,7 @@ class FaceHub:
         self._clients[client_id] = websocket
         self._client_user[client_id] = user_id
         self._client_session[client_id] = session_hash
+        self._client_ips[client_id] = _extract_client_ip(websocket)
         self._client_states[client_id] = self._default_state()
         self._user_clients.setdefault(user_id, set()).add(client_id)
         self._session_clients.setdefault(session_hash, set()).add(client_id)
@@ -147,6 +187,7 @@ class FaceHub:
     def disconnect(self, client_id: str) -> None:
         self._clients.pop(client_id, None)
         self._client_states.pop(client_id, None)
+        self._client_ips.pop(client_id, None)
         user_id = self._client_user.pop(client_id, None)
         if user_id is not None:
             u_set = self._user_clients.get(user_id)
@@ -632,7 +673,19 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
         request: Request,
         response: Response,
     ) -> dict[str, Any]:
+        from llm import resolve_city_coordinates
+
         user = require_user(request)
+        loc_name = body.location_name
+        loc_lat = body.location_lat
+        loc_lon = body.location_lon
+        if loc_name is not None and loc_name.strip() and (loc_lat is None or loc_lon is None):
+            resolved = await asyncio.to_thread(resolve_city_coordinates, loc_name.strip())
+            if resolved is not None:
+                loc_name = resolved.name
+                loc_lat = resolved.lat
+                loc_lon = resolved.lon
+
         try:
             updated = store.update_user_profile(
                 user_id=user.id,
@@ -643,11 +696,34 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
                 face_hat=body.face_hat,
                 face_mustache=body.face_mustache,
                 face_visor=body.face_visor,
+                location_name=loc_name,
+                location_lat=loc_lat,
+                location_lon=loc_lon,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         # Emite token actualizado para que preferencias y voz sobrevivan reinicios en la nube
+        new_token = store.create_session(updated.id)
+        _set_session_cookie(response, new_token, request, persistent=True, public_base_url=public_base_url)
+        await on_profile_updated(updated)
+        return {"user": updated.to_public_dict(), "session_token": new_token}
+
+    @app.post("/api/location")
+    async def save_location_api(
+        body: LocationSaveRequest,
+        request: Request,
+        response: Response,
+    ) -> dict[str, Any]:
+        from llm import reverse_geocode_coords
+
+        user = require_user(request)
+        if not (-90.0 <= body.lat <= 90.0 and -180.0 <= body.lon <= 180.0):
+            raise HTTPException(status_code=400, detail="Coordenadas fuera de rango.")
+        label = (body.location_name or "").strip()
+        if not label:
+            label = await asyncio.to_thread(reverse_geocode_coords, body.lat, body.lon)
+        updated = store.update_user_location(user.id, label, body.lat, body.lon)
         new_token = store.create_session(updated.id)
         _set_session_cookie(response, new_token, request, persistent=True, public_base_url=public_base_url)
         await on_profile_updated(updated)
@@ -698,12 +774,24 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
         if on_device_chat is None:
             raise HTTPException(status_code=503, detail="Servicio de chat no disponible.")
 
-        return await on_device_chat(
-            user,
-            body.texto.strip(),
-            body.timezone.strip(),
-            body.utc_offset_minutes,
-        )
+        client_ip = _extract_client_ip(request)
+        try:
+            return await on_device_chat(
+                user,
+                body.texto.strip(),
+                body.timezone.strip(),
+                body.utc_offset_minutes,
+                location_lat=body.location_lat,
+                location_lon=body.location_lon,
+                client_ip=client_ip,
+            )
+        except TypeError:
+            return await on_device_chat(
+                user,
+                body.texto.strip(),
+                body.timezone.strip(),
+                body.utc_offset_minutes,
+            )
 
     @app.get("/api/tasks")
     async def list_tasks_api(request: Request) -> dict[str, Any]:
@@ -836,6 +924,7 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
             hub._clients[client_id] = websocket
             hub._client_user[client_id] = user.id
             hub._client_session[client_id] = session_hash
+            hub.set_client_ip(client_id, _extract_client_ip(websocket))
             hub._client_states[client_id] = hub._default_state()
             hub._user_clients.setdefault(user.id, set()).add(client_id)
             hub._session_clients.setdefault(session_hash, set()).add(client_id)

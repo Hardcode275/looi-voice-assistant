@@ -41,6 +41,9 @@ ALLOWED_ACTIONS = (
     "check_habit",
     "start_timer",
     "cancel_timer",
+    "weather",
+    "get_location",
+    "set_location",
 )
 
 _SPANISH_DAYS = (
@@ -307,6 +310,105 @@ def try_local_route(
             accion={"tipo": "add_task", "titulo": titulo},
         )
 
+    # Guardar ubicación por voz (ej. "vivo en San Salvador", "estoy en Madrid")
+    m_set_loc = re.match(
+        r"^(?:chuzy\s+|oye\s+|hey\s+)?(?:yo\s+)?(?:vivo en|estoy en|me encuentro en|mi ubicacion es|mi ciudad es|cambia mi ubicacion a|guarda mi ubicacion en|actualiza mi ubicacion a)\s+(.+)$",
+        q,
+    )
+    if m_set_loc:
+        candidate_place = m_set_loc.group(1).strip()
+        non_places = {
+            "casa",
+            "mi casa",
+            "la casa",
+            "trabajo",
+            "el trabajo",
+            "oficina",
+            "la oficina",
+            "clase",
+            "clases",
+            "la escuela",
+            "escuela",
+            "reunion",
+            "cama",
+            "la cama",
+            "problemas",
+            "silencio",
+            "linea",
+            "camino",
+        }
+        if (
+            candidate_place
+            and candidate_place not in non_places
+            and not any(w in candidate_place for w in ("clima", "temperatura", "grados"))
+            and len(candidate_place.split()) <= 6
+        ):
+            return LocalRouteResult(
+                texto="",
+                emocion="confident",
+                action="set_location",
+                accion={"tipo": "set_location", "titulo": candidate_place},
+            )
+
+    # Consultar ubicación actual
+    if re.fullmatch(
+        r"(?:chuzy\s+|oye\s+|hey\s+)?(?:donde estoy|donde estamos|en que ciudad estoy|en que pais estoy|cual es mi ubicacion|sabes donde estoy|sabes donde vivo|sabes mi ubicacion|mi ubicacion actual|mi ubicacion)(?:\s+por favor)?",
+        q,
+    ):
+        return LocalRouteResult(texto="", emocion="curious", action="get_location")
+
+    # Clima / temperatura en tiempo real (0 tokens de LLM)
+    is_weather_q = (
+        any(
+            kw in q
+            for kw in (
+                "temperatura",
+                "cuantos grados",
+                "a cuantos grados",
+                "que grados",
+                "clima",
+                "va a llover",
+                "llovera",
+                "esta lloviendo",
+                "probabilidad de lluvia",
+                "pronostico",
+                "como esta el tiempo",
+                "como esta hoy el tiempo",
+                "que tiempo hace",
+                "hace calor",
+                "hace mucho calor",
+                "hace frio",
+                "hace mucho frio",
+                "humedad",
+            )
+        )
+        and "pomodoro" not in q
+        and "temporizador" not in q
+        and "cpu" not in q
+        and "gpu" not in q
+    )
+    if is_weather_q:
+        city_query = ""
+        m_city = re.search(
+            r"(?:temperatura|grados|clima|tiempo|llover|llovera|lluvia|lloviendo|calor|frio|pronostico|humedad)"
+            r"(?:\s+(?:hace|hay|esta|hacia|sera|actual|hoy|ahora))*\s+en\s+([a-z0-9\s]+)$",
+            q,
+        )
+        if m_city:
+            raw_city = re.sub(
+                r"\b(?:hoy|ahora|ahorita|actualmente|por favor|en este momento)\b",
+                "",
+                m_city.group(1),
+            ).strip()
+            if raw_city and raw_city not in ("mi ciudad", "mi ubicacion", "mi zona", "aqui", "este lugar"):
+                city_query = raw_city
+        return LocalRouteResult(
+            texto="",
+            emocion="happy",
+            action="weather",
+            accion={"tipo": "weather", "titulo": city_query} if city_query else None,
+        )
+
     return None
 
 
@@ -561,6 +663,9 @@ class GeminiAssistant:
             blocks.append(f"Notas: {self._custom_notes}")
         if extra_context:
             blocks.append(extra_context)
+        blocks.append(
+            "Nunca inventes temperaturas, pronósticos del clima ni datos en tiempo real que no figuren en el contexto."
+        )
         if json_mode:
             blocks.append(
                 "Elige 'emocion' coherente con el mensaje: usa 'neutral' o 'happy' en respuestas normales, "
@@ -744,14 +849,24 @@ class GeminiAssistant:
             )
         )
 
-    async def ask(self, prompt: str, time_context: Optional[str] = None) -> AssistantReply:
+    async def ask(
+        self,
+        prompt: str,
+        time_context: Optional[str] = None,
+        location_context: Optional[str] = None,
+    ) -> AssistantReply:
         """Envía el texto al proveedor LLM activo devolviendo texto corto, emoción y tokens."""
         targets = self._build_provider_targets()
         if not targets:
             raise RuntimeError("No hay ningún proveedor de IA configurado.")
 
         trimmed_history = self._history[-self._history_limit :]
-        extra_ctx = f"Fecha/hora local: {time_context}" if time_context else None
+        ctx_parts: list[str] = []
+        if time_context:
+            ctx_parts.append(f"Fecha/hora local: {time_context}")
+        if location_context:
+            ctx_parts.append(f"Ubicación del usuario: {location_context}")
+        extra_ctx = "\n".join(ctx_parts) if ctx_parts else None
         sys_text = self._build_system_text(extra_ctx, json_mode=True)
         last_exc: Exception | None = None
         gemini_billing_blocked = False
