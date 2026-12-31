@@ -13,6 +13,7 @@
   const fullscreenBtn = document.getElementById("fullscreen-btn");
 
   const userBar = document.getElementById("user-bar");
+  const bottomDock = document.getElementById("bottom-dock");
   const profileBtn = document.getElementById("profile-btn");
   const userAvatar = document.getElementById("user-avatar");
   const userDot = document.getElementById("user-dot");
@@ -523,6 +524,37 @@
   let speechStarted = false;
   let lastSpeechAt = 0;
 
+  let safeTopBound = 16;
+  let safeBottomBound = window.innerHeight - 80;
+  let lastSafeMeasureAt = 0;
+  let smoothBaseScale = 0;
+  let smoothCenterY = 0;
+
+  function measureSafeBounds(force = false) {
+    const now = performance.now();
+    if (!force && now - lastSafeMeasureAt < 120) return;
+    lastSafeMeasureAt = now;
+    const vh = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+    let topEdge = 14;
+    if (userBar && !userBar.classList.contains("hidden")) {
+      const r = userBar.getBoundingClientRect();
+      if (r.height > 0) topEdge = Math.max(topEdge, r.bottom + 10);
+    }
+    if (fullscreenBtn) {
+      const fr = fullscreenBtn.getBoundingClientRect();
+      if (fr.height > 0 && topEdge < 20) topEdge = Math.max(topEdge, fr.bottom + 8);
+    }
+    let bottomEdge = vh - 16;
+    if (bottomDock) {
+      const br = bottomDock.getBoundingClientRect();
+      if (br.height > 0 && br.top > topEdge + 80) {
+        bottomEdge = Math.min(bottomEdge, br.top - 10);
+      }
+    }
+    safeTopBound = topEdge;
+    safeBottomBound = Math.max(topEdge + 120, bottomEdge);
+  }
+
   function resizeCanvas() {
     const dpr = Math.min(2.5, window.devicePixelRatio || 1);
     const vw = (window.visualViewport && window.visualViewport.width) || window.innerWidth;
@@ -530,6 +562,8 @@
     canvas.width = Math.floor(vw * dpr);
     canvas.height = Math.floor(vh * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    smoothBaseScale = 0;
+    measureSafeBounds(true);
   }
 
   window.addEventListener("resize", resizeCanvas);
@@ -3369,18 +3403,29 @@
     const w = (window.visualViewport && window.visualViewport.width) || window.innerWidth;
     const h = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
     const palette = resolveFacePalette(now);
+    measureSafeBounds(false);
 
     // Fondo negro puro (#000000)
     ctx.fillStyle = BG;
     ctx.fillRect(0, 0, w, h);
 
-    // Escala adaptable a móviles verticales, horizontales (en base), tablets, escritorios y mini pantallas
-    const baseScale = Math.max(0.36, Math.min(1.85, Math.min(w / 500, h / 470)));
-    const isPortrait = h > w * 1.25;
-    const isShortLandscape = h <= 460;
+    // Escala garantizada para que el óvalo completo (incluyendo arco Pomodoro y resplandor) quepa íntegro
+    const availW = Math.max(180, w - 32);
+    const availH = Math.max(140, safeBottomBound - safeTopBound - 16);
+    const targetScale = Math.max(0.28, Math.min(1.85, Math.min(availW / 616, availH / 448)));
+    const targetCenterY = (safeTopBound + safeBottomBound) / 2 - 12 * targetScale;
 
+    if (!smoothBaseScale) {
+      smoothBaseScale = targetScale;
+      smoothCenterY = targetCenterY;
+    } else {
+      smoothBaseScale = lerp(smoothBaseScale, targetScale, dt * 10);
+      smoothCenterY = lerp(smoothCenterY, targetCenterY, dt * 10);
+    }
+
+    const baseScale = smoothBaseScale;
     const centerX = w / 2;
-    const centerY = isPortrait ? h * 0.45 : isShortLandscape ? h * 0.43 : h / 2 - 12 * baseScale;
+    const centerY = smoothCenterY;
 
     drawAmbientAura(centerX, centerY, baseScale, now, palette);
     drawParticles(centerX, centerY, baseScale, now, dt);
