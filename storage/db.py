@@ -23,6 +23,18 @@ except ImportError:
 
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,32}$")
 ALLOWED_VOICES = ("Orus", "Kore", "Charon", "Zephyr", "Nova")
+DEFAULT_FACE_COLOR = "#00e5ff"
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def normalize_face_color(value: Optional[str], fallback: str = DEFAULT_FACE_COLOR) -> str:
+    """Valida y normaliza un color hexadecimal #rrggbb en minúsculas."""
+    if not value:
+        return fallback
+    cleaned = str(value).strip().lower()
+    if HEX_COLOR_RE.match(cleaned):
+        return cleaned
+    return fallback
 
 
 @dataclass(frozen=True)
@@ -37,6 +49,7 @@ class UserRecord:
     email: str = ""
     avatar_url: str = ""
     auth_provider: str = "local"
+    face_color: str = DEFAULT_FACE_COLOR
 
     def to_public_dict(self) -> dict[str, object]:
         return {
@@ -48,6 +61,7 @@ class UserRecord:
             "email": self.email,
             "avatar_url": self.avatar_url,
             "auth_provider": self.auth_provider,
+            "face_color": self.face_color,
         }
 
 
@@ -231,6 +245,7 @@ class UserStore:
                         google_sub TEXT,
                         avatar_url TEXT NOT NULL DEFAULT '',
                         auth_provider TEXT NOT NULL DEFAULT 'local',
+                        face_color TEXT NOT NULL DEFAULT '#00e5ff',
                         created_at TEXT NOT NULL
                     );
                     """,
@@ -311,6 +326,7 @@ class UserStore:
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT;",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT NOT NULL DEFAULT '';",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'local';",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS face_color TEXT NOT NULL DEFAULT '#00e5ff';",
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL;",
                 )
                 ddl_script = "\n".join(stmts)
@@ -351,6 +367,7 @@ class UserStore:
                         google_sub TEXT,
                         avatar_url TEXT NOT NULL DEFAULT '',
                         auth_provider TEXT NOT NULL DEFAULT 'local',
+                        face_color TEXT NOT NULL DEFAULT '#00e5ff',
                         created_at TEXT NOT NULL
                     );
 
@@ -435,6 +452,7 @@ class UserStore:
                     ("google_sub", "TEXT"),
                     ("avatar_url", "TEXT NOT NULL DEFAULT ''"),
                     ("auth_provider", "TEXT NOT NULL DEFAULT 'local'"),
+                    ("face_color", "TEXT NOT NULL DEFAULT '#00e5ff'"),
                 )
                 for col_name, col_def in migrations:
                     if col_name not in existing_cols:
@@ -456,12 +474,13 @@ class UserStore:
             email=str(row["email"] or ""),
             avatar_url=str(row["avatar_url"] or ""),
             auth_provider=str(row["auth_provider"] or "local"),
+            face_color=normalize_face_color(str(row["face_color"] or DEFAULT_FACE_COLOR)),
         )
 
     def _select_user_by_id(self, user_id: int) -> Mapping[str, Any]:
         row = self._exec(
             """
-            SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider
+            SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color
             FROM users
             WHERE id = ?
             """,
@@ -515,7 +534,7 @@ class UserStore:
         with self._lock:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color
                 FROM users
                 WHERE username = ?
                 """,
@@ -558,7 +577,7 @@ class UserStore:
         with self._lock:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color
                 FROM users
                 WHERE google_sub = ?
                 """,
@@ -621,7 +640,7 @@ class UserStore:
             row = self._exec(
                 """
                 SELECT id, username, display_name, password_hash, tts_voice, custom_notes,
-                       email, avatar_url, auth_provider
+                       email, avatar_url, auth_provider, face_color
                 FROM users
                 WHERE username = ?
                 """,
@@ -683,12 +702,13 @@ class UserStore:
         avatar_url = str(claims.get("av", "")).strip()
         auth_provider = str(claims.get("ap", "local")).strip() or "local"
         google_sub = str(claims.get("gs", "")).strip() or None
+        face_color = normalize_face_color(str(claims.get("fc", DEFAULT_FACE_COLOR)))
 
         row = None
         if google_sub:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color
                 FROM users
                 WHERE google_sub = ?
                 """,
@@ -698,7 +718,7 @@ class UserStore:
         if row is None:
             row = self._exec(
                 """
-                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider
+                SELECT id, username, display_name, tts_voice, custom_notes, email, avatar_url, auth_provider, face_color
                 FROM users
                 WHERE username = ?
                 """,
@@ -715,9 +735,9 @@ class UserStore:
             """
             INSERT INTO users (
                 username, display_name, password_hash, tts_voice, custom_notes,
-                email, google_sub, avatar_url, auth_provider, created_at
+                email, google_sub, avatar_url, auth_provider, face_color, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 username,
@@ -729,6 +749,7 @@ class UserStore:
                 google_sub,
                 avatar_url,
                 auth_provider,
+                face_color,
                 now_iso,
             ),
         )
@@ -741,7 +762,7 @@ class UserStore:
             user_row = self._exec(
                 """
                 SELECT id, username, display_name, tts_voice, custom_notes,
-                       email, google_sub, avatar_url, auth_provider
+                       email, google_sub, avatar_url, auth_provider, face_color
                 FROM users
                 WHERE id = ?
                 """,
@@ -761,6 +782,7 @@ class UserStore:
                 "av": str(user_row["avatar_url"] or ""),
                 "ap": str(user_row["auth_provider"] or "local"),
                 "gs": str(user_row["google_sub"] or ""),
+                "fc": normalize_face_color(str(user_row["face_color"] or DEFAULT_FACE_COLOR)),
                 "exp": int(expires.timestamp()),
                 "jti": secrets.token_urlsafe(12),
             }
@@ -793,7 +815,7 @@ class UserStore:
             row = self._exec(
                 """
                 SELECT u.id, u.username, u.display_name, u.tts_voice, u.custom_notes,
-                       u.email, u.avatar_url, u.auth_provider, s.expires_at
+                       u.email, u.avatar_url, u.auth_provider, u.face_color, s.expires_at
                 FROM sessions s
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token = ?
@@ -852,6 +874,7 @@ class UserStore:
         display_name: str,
         tts_voice: str,
         custom_notes: str,
+        face_color: Optional[str] = None,
     ) -> UserRecord:
         clean_name = display_name.strip()[:48]
         if not clean_name:
@@ -860,17 +883,34 @@ class UserStore:
         if clean_voice not in ALLOWED_VOICES:
             clean_voice = self.default_voice
         clean_notes = custom_notes.strip()[:500]
+        clean_color: Optional[str] = None
+        if face_color is not None and face_color.strip():
+            candidate = face_color.strip().lower()
+            if not HEX_COLOR_RE.match(candidate):
+                raise ValueError("Color inválido. Usa formato hexadecimal #RRGGBB.")
+            clean_color = candidate
 
         with self._lock:
-            self._exec(
-                """
-                UPDATE users
-                SET display_name = ?, tts_voice = ?, custom_notes = ?
-                WHERE id = ?
-                """,
-                (clean_name, clean_voice, clean_notes, user_id),
-                commit=True,
-            )
+            if clean_color is not None:
+                self._exec(
+                    """
+                    UPDATE users
+                    SET display_name = ?, tts_voice = ?, custom_notes = ?, face_color = ?
+                    WHERE id = ?
+                    """,
+                    (clean_name, clean_voice, clean_notes, clean_color, user_id),
+                    commit=True,
+                )
+            else:
+                self._exec(
+                    """
+                    UPDATE users
+                    SET display_name = ?, tts_voice = ?, custom_notes = ?
+                    WHERE id = ?
+                    """,
+                    (clean_name, clean_voice, clean_notes, user_id),
+                    commit=True,
+                )
             return self._row_to_user(self._select_user_by_id(user_id))
 
     def get_recent_messages(self, user_id: int, limit: int = 30) -> list[dict[str, str]]:

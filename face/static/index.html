@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=17" />
+  <link rel="stylesheet" href="/static/style.css?v=19" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -23,6 +23,10 @@
       <button id="gestures-btn" class="user-pill" type="button" title="Expresiones y animaciones de Chuzy">
         🎭 Gestos
       </button>
+      <button id="color-btn" class="user-pill color-pill" type="button" title="Cambiar color de Chuzy">
+        <span id="color-btn-swatch" class="color-btn-swatch"></span>
+        Color
+      </button>
       <button id="wake-toggle-btn" class="user-pill wake-pill" type="button" title="Escucha manos libres diciendo 'Chuzy' o 'Hola Chuzy'">
         🎙 "Chuzy" / "Hola Chuzy"
       </button>
@@ -38,6 +42,32 @@
     <button id="fullscreen-btn" class="corner-btn" title="Pantalla completa (F)" aria-label="Pantalla completa">
       ⛶
     </button>
+
+    <div id="color-popover" class="color-popover hidden" role="dialog" aria-label="Paleta de color de Chuzy">
+      <div class="color-popover-head">
+        <span class="color-popover-title">Color de Chuzy</span>
+        <button id="color-close-btn" class="color-popover-close" type="button" aria-label="Cerrar paleta">✕</button>
+      </div>
+      <div id="color-swatches" class="color-swatches">
+        <button type="button" class="color-swatch" data-color="#00e5ff" style="--swatch:#00e5ff" title="Cian Clásico" aria-label="Cian Clásico"></button>
+        <button type="button" class="color-swatch" data-color="#38ff8c" style="--swatch:#38ff8c" title="Verde Neón" aria-label="Verde Neón"></button>
+        <button type="button" class="color-swatch" data-color="#b066ff" style="--swatch:#b066ff" title="Violeta Neón" aria-label="Violeta Neón"></button>
+        <button type="button" class="color-swatch" data-color="#ff4fa3" style="--swatch:#ff4fa3" title="Rosa Neón" aria-label="Rosa Neón"></button>
+        <button type="button" class="color-swatch" data-color="#ffb020" style="--swatch:#ffb020" title="Ámbar Dorado" aria-label="Ámbar Dorado"></button>
+        <button type="button" class="color-swatch" data-color="#ff5252" style="--swatch:#ff5252" title="Rojo Rubí" aria-label="Rojo Rubí"></button>
+        <button type="button" class="color-swatch" data-color="#4d8dff" style="--swatch:#4d8dff" title="Azul Eléctrico" aria-label="Azul Eléctrico"></button>
+        <button type="button" class="color-swatch" data-color="#f2f7ff" style="--swatch:#f2f7ff" title="Blanco OLED" aria-label="Blanco OLED"></button>
+      </div>
+      <div class="color-custom-row">
+        <label class="color-custom-label" for="color-custom-input">
+          <span>Personalizado</span>
+          <span class="color-custom-right">
+            <span id="color-hex-label" class="color-hex-label">#00E5FF</span>
+            <input id="color-custom-input" type="color" value="#00e5ff" aria-label="Elegir color personalizado" />
+          </span>
+        </label>
+      </div>
+    </div>
 
     <div id="bottom-dock" class="bottom-dock">
       <div id="timer-badge" class="timer-badge hidden" aria-live="polite">
@@ -218,6 +248,15 @@
           </label>
 
           <label class="field-label">
+            Color de Chuzy
+            <div class="profile-color-row">
+              <input id="profile-color" type="color" value="#00e5ff" aria-label="Color de Chuzy" />
+              <span id="profile-color-hex" class="profile-color-hex">#00E5FF</span>
+              <button id="profile-color-reset" class="ghost-mini-btn" type="button">Cian original</button>
+            </div>
+          </label>
+
+          <label class="field-label">
             Lo que Chuzy debe recordar de ti
             <textarea id="profile-notes" rows="3" maxlength="500" placeholder="Ej. Me gusta el desarrollo en Python, prefiero respuestas directas y vivo en México."></textarea>
           </label>
@@ -233,6 +272,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=23"></script>
+  <script src="/static/face.js?v=25"></script>
 </body>
 </html>

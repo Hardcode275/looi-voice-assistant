@@ -22,6 +22,12 @@
   const hoyBtn = document.getElementById("hoy-btn");
   const hoyBadge = document.getElementById("hoy-badge");
   const gesturesBtn = document.getElementById("gestures-btn");
+  const colorBtn = document.getElementById("color-btn");
+  const colorPopover = document.getElementById("color-popover");
+  const colorCloseBtn = document.getElementById("color-close-btn");
+  const colorSwatchesWrap = document.getElementById("color-swatches");
+  const colorCustomInput = document.getElementById("color-custom-input");
+  const colorHexLabel = document.getElementById("color-hex-label");
   const captionsToggleBtn = document.getElementById("captions-toggle-btn");
   const usagePill = document.getElementById("usage-pill");
   const timerBadge = document.getElementById("timer-badge");
@@ -65,12 +71,17 @@
   const profileDisplayName = document.getElementById("profile-display-name");
   const profileVoice = document.getElementById("profile-voice");
   const profileNotes = document.getElementById("profile-notes");
+  const profileColorInput = document.getElementById("profile-color");
+  const profileColorHex = document.getElementById("profile-color-hex");
+  const profileColorReset = document.getElementById("profile-color-reset");
   const profileMsg = document.getElementById("profile-msg");
   const clearHistoryBtn = document.getElementById("clear-history-btn");
 
   const TOKEN_STORAGE_KEY = "chuzy_device_token";
   const USERNAME_STORAGE_KEY = "chuzy_saved_username";
   const CAPTIONS_STORAGE_KEY = "chuzy_captions_enabled";
+  const COLOR_STORAGE_KEY = "chuzy_face_color";
+  const DEFAULT_FACE_COLOR = "#00e5ff";
 
   let authMode = "login"; // login | register
   let currentUser = null;
@@ -427,6 +438,119 @@
 
   const CYAN = "#00E5FF";
   const BG = "#000000";
+  let userFaceColor = (() => {
+    try {
+      const saved = localStorage.getItem(COLOR_STORAGE_KEY);
+      if (saved && /^#[0-9a-fA-F]{6}$/.test(saved.trim())) {
+        return saved.trim().toLowerCase();
+      }
+    } catch (_) {}
+    return DEFAULT_FACE_COLOR;
+  })();
+  let userFaceRgb = "0, 229, 255";
+  let colorSaveTimer = null;
+
+  function normalizeHexColor(value) {
+    if (typeof value !== "string") return DEFAULT_FACE_COLOR;
+    const clean = value.trim().toLowerCase();
+    return /^#[0-9a-f]{6}$/.test(clean) ? clean : DEFAULT_FACE_COLOR;
+  }
+
+  function hexToRgbTuple(hex) {
+    const clean = normalizeHexColor(hex).slice(1);
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `${r}, ${g}, ${b}`;
+  }
+
+  function shiftColorBrightness(hex, amount) {
+    const clean = normalizeHexColor(hex).slice(1);
+    const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+    const r = clamp(parseInt(clean.slice(0, 2), 16) + amount);
+    const g = clamp(parseInt(clean.slice(2, 4), 16) + amount);
+    const b = clamp(parseInt(clean.slice(4, 6), 16) + amount);
+    return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+  }
+
+  function applyThemeColor(hex, syncProfileInput = true) {
+    const normalized = normalizeHexColor(hex);
+    userFaceColor = normalized;
+    userFaceRgb = hexToRgbTuple(normalized);
+    document.documentElement.style.setProperty("--chuzy-accent", normalized);
+    document.documentElement.style.setProperty("--chuzy-accent-rgb", userFaceRgb);
+    try {
+      localStorage.setItem(COLOR_STORAGE_KEY, normalized);
+    } catch (_) {}
+
+    if (colorCustomInput) colorCustomInput.value = normalized;
+    if (colorHexLabel) colorHexLabel.textContent = normalized.toUpperCase();
+    if (colorSwatchesWrap) {
+      colorSwatchesWrap.querySelectorAll(".color-swatch").forEach((btn) => {
+        const swatchColor = normalizeHexColor(btn.dataset.color || "");
+        btn.classList.toggle("active", swatchColor === normalized);
+      });
+    }
+    if (syncProfileInput) {
+      if (profileColorInput) profileColorInput.value = normalized;
+      if (profileColorHex) profileColorHex.textContent = normalized.toUpperCase();
+    }
+  }
+
+  function positionColorPopover() {
+    if (!colorPopover || !userBar) return;
+    const rect = userBar.getBoundingClientRect();
+    const topPx = Math.max(54, Math.round((rect.height > 0 ? rect.bottom : 54) + 8));
+    colorPopover.style.top = `${topPx}px`;
+  }
+
+  function closeColorPopover() {
+    if (colorPopover) {
+      colorPopover.classList.add("hidden");
+    }
+  }
+
+  async function persistUserColor(hex, immediate = false) {
+    const normalized = normalizeHexColor(hex);
+    applyThemeColor(normalized, true);
+    if (!currentUser) return;
+
+    const flushSave = async () => {
+      if (!currentUser) return;
+      try {
+        const data = await apiJson("/api/profile", {
+          method: "PUT",
+          body: JSON.stringify({
+            display_name: currentUser.display_name || currentUser.username,
+            tts_voice: currentUser.tts_voice || "Orus",
+            custom_notes: currentUser.custom_notes || "",
+            face_color: normalized,
+          }),
+        });
+        currentUser = data.user;
+        if (data.session_token) {
+          const stayInSessionOnly = (() => {
+            try {
+              return Boolean(sessionStorage.getItem(TOKEN_STORAGE_KEY)) && !localStorage.getItem(TOKEN_STORAGE_KEY);
+            } catch (_) {
+              return false;
+            }
+          })();
+          saveSessionToken(data.session_token, !stayInSessionOnly);
+        }
+      } catch (_) {}
+    };
+
+    if (colorSaveTimer) {
+      clearTimeout(colorSaveTimer);
+      colorSaveTimer = null;
+    }
+    if (immediate) {
+      await flushSave();
+    } else {
+      colorSaveTimer = setTimeout(flushSave, 240);
+    }
+  }
 
   const remote = {
     state: "idle", // idle | listening | thinking | speaking
@@ -1399,6 +1523,7 @@
 
   function applyAuthenticatedUser(user) {
     currentUser = user;
+    applyThemeColor(user.face_color || DEFAULT_FACE_COLOR, true);
     try {
       if (user && user.username && user.auth_provider === "local") {
         localStorage.setItem(USERNAME_STORAGE_KEY, user.username);
@@ -1425,10 +1550,12 @@
 
   function openProfileModal() {
     if (!currentUser) return;
+    closeColorPopover();
     profileUsernameSub.textContent = `@${currentUser.username}`;
     profileDisplayName.value = currentUser.display_name || "";
     profileVoice.value = currentUser.tts_voice || "Orus";
     profileNotes.value = currentUser.custom_notes || "";
+    applyThemeColor(currentUser.face_color || userFaceColor, true);
     profileMsg.classList.add("hidden");
     profileOverlay.classList.remove("hidden");
     syncWakeWordState();
@@ -1613,9 +1740,11 @@
           display_name: profileDisplayName.value.trim(),
           tts_voice: profileVoice.value,
           custom_notes: profileNotes.value.trim(),
+          face_color: profileColorInput ? normalizeHexColor(profileColorInput.value) : userFaceColor,
         }),
       });
       currentUser = data.user;
+      applyThemeColor(currentUser.face_color || userFaceColor, true);
       if (data.session_token) {
         const stayInSessionOnly = (() => {
           try {
@@ -1770,10 +1899,81 @@
     gesturesBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       if (!currentUser) return;
+      closeColorPopover();
       gesturesOverlay.classList.remove("hidden");
       syncWakeWordState();
     });
   }
+
+  if (colorBtn && colorPopover) {
+    colorBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!currentUser) return;
+      const willOpen = colorPopover.classList.contains("hidden");
+      if (willOpen) {
+        positionColorPopover();
+        colorPopover.classList.remove("hidden");
+      } else {
+        closeColorPopover();
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (!colorPopover.classList.contains("hidden")) {
+        positionColorPopover();
+      }
+    });
+    colorPopover.addEventListener("click", (event) => {
+      event.stopPropagation();
+    });
+    colorPopover.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+    });
+  }
+  if (colorCloseBtn) {
+    colorCloseBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeColorPopover();
+    });
+  }
+  if (colorSwatchesWrap) {
+    colorSwatchesWrap.addEventListener("click", (event) => {
+      const btn = event.target.closest(".color-swatch");
+      if (!btn || !btn.dataset.color) return;
+      persistUserColor(btn.dataset.color, true);
+      spawnRipple(0.85);
+    });
+  }
+  if (colorCustomInput) {
+    colorCustomInput.addEventListener("input", () => {
+      persistUserColor(colorCustomInput.value, false);
+    });
+    colorCustomInput.addEventListener("change", () => {
+      persistUserColor(colorCustomInput.value, true);
+    });
+  }
+  if (profileColorInput) {
+    profileColorInput.addEventListener("input", () => {
+      const picked = normalizeHexColor(profileColorInput.value);
+      applyThemeColor(picked, false);
+      if (profileColorHex) profileColorHex.textContent = picked.toUpperCase();
+    });
+  }
+  if (profileColorReset) {
+    profileColorReset.addEventListener("click", () => {
+      applyThemeColor(DEFAULT_FACE_COLOR, true);
+    });
+  }
+  document.addEventListener("click", (event) => {
+    if (
+      colorPopover &&
+      !colorPopover.classList.contains("hidden") &&
+      !colorPopover.contains(event.target) &&
+      event.target !== colorBtn &&
+      !(colorBtn && colorBtn.contains(event.target))
+    ) {
+      closeColorPopover();
+    }
+  });
   if (gesturesCloseBtn && gesturesOverlay) {
     gesturesCloseBtn.addEventListener("click", () => {
       gesturesOverlay.classList.add("hidden");
@@ -2405,38 +2605,40 @@
   }
 
   function resolveFacePalette(now) {
+    const baseEye = userFaceColor || CYAN;
+    const baseRgb = userFaceRgb || "0, 229, 255";
     const activeExpr = now < emotionUntil ? currentEmotion : "";
     if (activeMotion && activeMotion.kind === "celebrate") {
-      return { eyeColor: "#28ffd6", auraRgb: "40, 255, 214" };
+      return { eyeColor: shiftColorBrightness(baseEye, 26), auraRgb: baseRgb };
     }
     if (activeExpr === "love") {
       return { eyeColor: "#ff66b2", auraRgb: "255, 102, 178" };
     }
     if (activeExpr === "starry") {
-      return { eyeColor: "#2bffdd", auraRgb: "255, 224, 102" };
+      return { eyeColor: shiftColorBrightness(baseEye, 24), auraRgb: "255, 224, 102" };
     }
     if (activeExpr === "cool") {
-      return { eyeColor: "#00f0ff", auraRgb: "0, 240, 255" };
+      return { eyeColor: baseEye, auraRgb: baseRgb };
     }
     if (activeExpr === "sleepy") {
-      return { eyeColor: "#38b6ff", auraRgb: "56, 182, 255" };
+      return { eyeColor: shiftColorBrightness(baseEye, -34), auraRgb: baseRgb };
     }
     if (activeExpr === "laugh" || activeExpr === "happy") {
-      return { eyeColor: "#1effd8", auraRgb: "30, 255, 216" };
+      return { eyeColor: shiftColorBrightness(baseEye, 20), auraRgb: baseRgb };
     }
     if (activeExpr === "confident") {
-      return { eyeColor: "#5cf0ff", auraRgb: "92, 240, 255" };
+      return { eyeColor: shiftColorBrightness(baseEye, 16), auraRgb: baseRgb };
     }
     if (activeExpr === "angry") {
-      return { eyeColor: "#2ee0ff", auraRgb: "255, 78, 108" };
+      return { eyeColor: baseEye, auraRgb: "255, 78, 108" };
     }
     if (activeExpr === "shy") {
-      return { eyeColor: "#2be8ff", auraRgb: "255, 105, 175" };
+      return { eyeColor: baseEye, auraRgb: "255, 105, 175" };
     }
     if (activeExpr === "sad") {
-      return { eyeColor: "#1db4ff", auraRgb: "29, 180, 255" };
+      return { eyeColor: shiftColorBrightness(baseEye, -18), auraRgb: baseRgb };
     }
-    return { eyeColor: CYAN, auraRgb: "0, 229, 255" };
+    return { eyeColor: baseEye, auraRgb: baseRgb };
   }
 
   function applyActiveMotion(t, now) {
@@ -2622,8 +2824,8 @@
       if (remMs > 0) {
         const progress = Math.max(0.02, Math.min(1, 1 - remMs / totalMs));
         ctx.setLineDash([]);
-        ctx.strokeStyle = activeTimer.mode === "break" ? "#6dffb8" : CYAN;
-        ctx.shadowColor = activeTimer.mode === "break" ? "#6dffb8" : CYAN;
+        ctx.strokeStyle = activeTimer.mode === "break" ? "#6dffb8" : palette.eyeColor;
+        ctx.shadowColor = activeTimer.mode === "break" ? "#6dffb8" : palette.eyeColor;
         ctx.shadowBlur = 16;
         ctx.lineCap = "round";
         ctx.lineWidth = Math.max(2.6, 3.6 * baseScale);
@@ -2643,7 +2845,7 @@
     ctx.restore();
   }
 
-  function drawParticles(cx, cy, baseScale, now, dt) {
+  function drawParticles(cx, cy, baseScale, now, dt, palette) {
     ctx.save();
     const speedMult =
       remote.state === "thinking" ? 2.4 : remote.state === "speaking" ? 1.8 : 0.7;
@@ -2658,8 +2860,8 @@
       const py = cy + Math.sin(p.angle) * r * 0.88;
       const alpha = p.alpha * (0.65 + 0.35 * Math.sin(now * 0.003 + p.phase));
 
-      ctx.fillStyle = `rgba(0, 229, 255, ${alpha})`;
-      ctx.shadowColor = CYAN;
+      ctx.fillStyle = `rgba(${palette.auraRgb}, ${alpha})`;
+      ctx.shadowColor = palette.eyeColor;
       ctx.shadowBlur = 12;
       ctx.beginPath();
       ctx.arc(px, py, p.size * baseScale, 0, Math.PI * 2);
@@ -2668,13 +2870,13 @@
     ctx.restore();
   }
 
-  function drawRipples(cx, cy, baseScale) {
+  function drawRipples(cx, cy, baseScale, palette) {
     if (ripples.length === 0) return;
     ctx.save();
     for (const rip of ripples) {
       const r = (165 + rip.progress * 155 * rip.strength) * baseScale;
       const alpha = (1 - rip.progress) * 0.34 * rip.strength;
-      ctx.strokeStyle = `rgba(0, 229, 255, ${alpha})`;
+      ctx.strokeStyle = `rgba(${palette.auraRgb}, ${alpha})`;
       ctx.lineWidth = Math.max(1.2, (2.6 - rip.progress * 1.6) * baseScale);
       ctx.beginPath();
       ctx.ellipse(cx, cy, r * 1.26, r * 0.86, 0, 0, Math.PI * 2);
@@ -2683,13 +2885,13 @@
     ctx.restore();
   }
 
-  function drawSideArcs(cx, cy, baseScale, now) {
+  function drawSideArcs(cx, cy, baseScale, now, palette) {
     const active = Math.max(anim.listenPulse, anim.speakPulse);
     if (active < 0.04) return;
 
     ctx.save();
-    ctx.strokeStyle = CYAN;
-    ctx.shadowColor = CYAN;
+    ctx.strokeStyle = palette.eyeColor;
+    ctx.shadowColor = palette.eyeColor;
     ctx.shadowBlur = 16;
     ctx.lineCap = "round";
 
@@ -2927,7 +3129,7 @@
     ctx.restore();
   }
 
-  function drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, eyeY, baseScale, now) {
+  function drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, eyeY, baseScale, now, palette) {
     if ((remote.state !== "idle" && remote.state !== "speaking") || now >= emotionUntil) return;
     const expr = currentEmotion;
     const fade = Math.min(1, (emotionUntil - now) / 700);
@@ -3153,8 +3355,8 @@
       const lensH = eyeH * 0.62;
       const lensY = eyeY - lensH * 0.56;
       const midX = (leftEyeX + rightEyeX) / 2;
-      ctx.strokeStyle = "#00f0ff";
-      ctx.shadowColor = "#00f0ff";
+      ctx.strokeStyle = (palette && palette.eyeColor) || CYAN;
+      ctx.shadowColor = (palette && palette.eyeColor) || CYAN;
       ctx.shadowBlur = 18;
       ctx.lineWidth = Math.max(3, 3.6 * baseScale);
       ctx.fillStyle = "rgba(0, 14, 24, 0.76)";
@@ -3188,7 +3390,7 @@
     ctx.restore();
   }
 
-  function drawIdleToy(w, h, baseScale, now) {
+  function drawIdleToy(w, h, baseScale, now, palette) {
     if (!idleToy || remote.state !== "idle") return;
     const elapsed = now - idleToy.startedAt;
     if (elapsed >= idleToy.durationMs) return;
@@ -3207,8 +3409,8 @@
       ctx.fillRect(cx + 2 * baseScale, cy - 7 * baseScale - wingFlap * 0.3, 5 * baseScale, 4 * baseScale);
     } else {
       const r = 11 * baseScale;
-      ctx.fillStyle = "#00e5ff";
-      ctx.shadowColor = "#00e5ff";
+      ctx.fillStyle = (palette && palette.eyeColor) || CYAN;
+      ctx.shadowColor = (palette && palette.eyeColor) || CYAN;
       ctx.shadowBlur = 18;
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -3221,13 +3423,13 @@
     ctx.restore();
   }
 
-  function drawCheekAccents(leftEyeX, rightEyeX, eyeY, baseScale) {
+  function drawCheekAccents(leftEyeX, rightEyeX, eyeY, baseScale, palette) {
     if (anim.cheekGlow < 0.04) return;
     ctx.save();
     const y = eyeY + 86 * baseScale;
     const offset = 38 * baseScale;
-    ctx.strokeStyle = CYAN;
-    ctx.shadowColor = CYAN;
+    ctx.strokeStyle = (palette && palette.eyeColor) || CYAN;
+    ctx.shadowColor = (palette && palette.eyeColor) || CYAN;
     ctx.shadowBlur = 12;
     ctx.lineCap = "round";
     ctx.lineWidth = Math.max(2.2, 3.0 * baseScale);
@@ -3244,11 +3446,11 @@
     ctx.restore();
   }
 
-  function drawThinkingDots(cx, cy, baseScale, now) {
+  function drawThinkingDots(cx, cy, baseScale, now, palette) {
     if (anim.thinkPulse < 0.04) return;
     ctx.save();
-    ctx.fillStyle = CYAN;
-    ctx.shadowColor = CYAN;
+    ctx.fillStyle = (palette && palette.eyeColor) || CYAN;
+    ctx.shadowColor = (palette && palette.eyeColor) || CYAN;
     ctx.shadowBlur = 14;
     const spacing = 18 * baseScale;
 
@@ -3263,7 +3465,7 @@
     ctx.restore();
   }
 
-  function drawListeningIndicator(cx, cy, baseScale, now) {
+  function drawListeningIndicator(cx, cy, baseScale, now, palette) {
     if (anim.listenPulse < 0.03) return;
     ctx.save();
     const alpha = Math.min(0.9, anim.listenPulse * 0.9);
@@ -3271,8 +3473,8 @@
     const spacing = 11 * baseScale;
     const startX = cx - ((barCount - 1) * spacing) / 2;
 
-    ctx.fillStyle = CYAN;
-    ctx.shadowColor = CYAN;
+    ctx.fillStyle = (palette && palette.eyeColor) || CYAN;
+    ctx.shadowColor = (palette && palette.eyeColor) || CYAN;
     ctx.shadowBlur = 14;
     ctx.globalAlpha = alpha;
 
@@ -3288,12 +3490,13 @@
     ctx.restore();
   }
 
-  function drawMouth(cx, cy, baseScale) {
+  function drawMouth(cx, cy, baseScale, palette) {
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.strokeStyle = CYAN;
-    ctx.fillStyle = CYAN;
-    ctx.shadowColor = CYAN;
+    const strokeCol = (palette && palette.eyeColor) || CYAN;
+    ctx.strokeStyle = strokeCol;
+    ctx.fillStyle = strokeCol;
+    ctx.shadowColor = strokeCol;
     ctx.shadowBlur = 20 * anim.glow;
     ctx.lineCap = "round";
 
@@ -3318,7 +3521,7 @@
     ctx.restore();
   }
 
-  function drawConfettiAndSpark(cx, cy, eyeW, eyeH, baseScale, now, dt) {
+  function drawConfettiAndSpark(cx, cy, eyeW, eyeH, baseScale, now, dt, palette) {
     // Partículas de celebración
     if (confettiParticles.length > 0) {
       ctx.save();
@@ -3375,8 +3578,9 @@
     // Letras flotantes Zzz en modo sueño
     if (anim.sleepy > 0.2) {
       ctx.save();
-      ctx.fillStyle = "#7cecff";
-      ctx.shadowColor = CYAN;
+      const sleepCol = shiftColorBrightness((palette && palette.eyeColor) || CYAN, 45);
+      ctx.fillStyle = sleepCol;
+      ctx.shadowColor = (palette && palette.eyeColor) || CYAN;
       ctx.shadowBlur = 12;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -3428,9 +3632,9 @@
     const centerY = smoothCenterY;
 
     drawAmbientAura(centerX, centerY, baseScale, now, palette);
-    drawParticles(centerX, centerY, baseScale, now, dt);
-    drawRipples(centerX, centerY, baseScale);
-    drawSideArcs(centerX, centerY, baseScale, now);
+    drawParticles(centerX, centerY, baseScale, now, dt, palette);
+    drawRipples(centerX, centerY, baseScale, palette);
+    drawSideArcs(centerX, centerY, baseScale, now, palette);
 
     ctx.save();
     ctx.translate(centerX + anim.motionX * baseScale, centerY + anim.motionY * baseScale);
@@ -3487,19 +3691,19 @@
       activeExprShape
     );
 
-    drawCheekAccents(leftEyeX, rightEyeX, faceCenterY, baseScale);
-    drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, faceCenterY, baseScale, now);
+    drawCheekAccents(leftEyeX, rightEyeX, faceCenterY, baseScale, palette);
+    drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, faceCenterY, baseScale, now, palette);
 
     const mouthX = centerX + anim.gazeX * 0.45 * baseScale;
     const mouthY = centerY + 120 * baseScale + anim.gazeY * 0.35 * baseScale;
-    drawMouth(mouthX, mouthY, baseScale);
+    drawMouth(mouthX, mouthY, baseScale, palette);
 
     ctx.restore();
 
-    drawConfettiAndSpark(centerX, centerY, eyeW, eyeH, baseScale, now, dt);
-    drawIdleToy(w, h, baseScale, now);
-    drawListeningIndicator(centerX, mouthY + 42 * baseScale, baseScale, now);
-    drawThinkingDots(centerX, mouthY + 38 * baseScale, baseScale, now);
+    drawConfettiAndSpark(centerX, centerY, eyeW, eyeH, baseScale, now, dt, palette);
+    drawIdleToy(w, h, baseScale, now, palette);
+    drawListeningIndicator(centerX, mouthY + 42 * baseScale, baseScale, now, palette);
+    drawThinkingDots(centerX, mouthY + 38 * baseScale, baseScale, now, palette);
 
     requestAnimationFrame(render);
   }
@@ -3566,6 +3770,7 @@
     }
   }, { capture: true });
 
+  applyThemeColor(userFaceColor, true);
   bootstrapAuth();
   requestAnimationFrame(render);
 })();

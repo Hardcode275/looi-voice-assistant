@@ -42,6 +42,7 @@ class ProfileUpdateRequest(BaseModel):
     display_name: str
     tts_voice: str = "Orus"
     custom_notes: str = ""
+    face_color: Optional[str] = None
 
 
 class ChatApiRequest(BaseModel):
@@ -635,6 +636,7 @@ setTimeout(function(){ window.location.replace("/"); }, 350);
                 display_name=body.display_name,
                 tts_voice=body.tts_voice,
                 custom_notes=body.custom_notes,
+                face_color=body.face_color,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
