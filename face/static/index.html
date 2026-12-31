@@ -2,9 +2,9 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=16" />
+  <link rel="stylesheet" href="/static/style.css?v=17" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -39,24 +39,26 @@
       ⛶
     </button>
 
-    <div id="timer-badge" class="timer-badge hidden" aria-live="polite">
-      <span id="timer-label-txt">25:00 • Enfoque</span>
-      <button id="timer-cancel-btn" class="timer-cancel-x" type="button" title="Cancelar temporizador">✕</button>
-    </div>
+    <div id="bottom-dock" class="bottom-dock">
+      <div id="timer-badge" class="timer-badge hidden" aria-live="polite">
+        <span id="timer-label-txt">25:00 • Enfoque</span>
+        <button id="timer-cancel-btn" class="timer-cancel-x" type="button" title="Cancelar temporizador">✕</button>
+      </div>
 
-    <div id="captions-hud" class="captions-hud hidden" aria-live="polite">
-      <p id="caption-user" class="caption-user hidden"></p>
-      <p id="caption-bot" class="caption-bot"></p>
-    </div>
+      <div id="captions-hud" class="captions-hud hidden" aria-live="polite">
+        <p id="caption-user" class="caption-user hidden"></p>
+        <p id="caption-bot" class="caption-bot"></p>
+      </div>
 
-    <div id="hud">
-      <button id="talk-btn" class="talk-pill" type="button">
-        <span class="dot" id="state-dot"></span>
-        <span id="status-label">Inicia sesión para hablar con Chuzy</span>
-      </button>
-      <button id="stop-reset-btn" class="stop-reset-pill hidden" type="button" title="Detener proceso y reiniciar para volver a hablar">
-        ⏹ Parar y reiniciar
-      </button>
+      <div id="hud">
+        <button id="talk-btn" class="talk-pill" type="button">
+          <span class="dot" id="state-dot"></span>
+          <span id="status-label">Inicia sesión para hablar con Chuzy</span>
+        </button>
+        <button id="stop-reset-btn" class="stop-reset-pill hidden" type="button" title="Detener proceso y reiniciar para volver a hablar">
+          ⏹ Parar y reiniciar
+        </button>
+      </div>
     </div>
 
     <!-- Modal de Inicio de Sesión / Registro -->
@@ -231,6 +233,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=20"></script>
+  <script src="/static/face.js?v=21"></script>
 </body>
 </html>

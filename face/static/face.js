@@ -524,13 +524,18 @@
   let lastSpeechAt = 0;
 
   function resizeCanvas() {
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.floor(window.innerWidth * dpr);
-    canvas.height = Math.floor(window.innerHeight * dpr);
+    const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+    const vw = (window.visualViewport && window.visualViewport.width) || window.innerWidth;
+    const vh = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+    canvas.width = Math.floor(vw * dpr);
+    canvas.height = Math.floor(vh * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   window.addEventListener("resize", resizeCanvas);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", resizeCanvas);
+  }
   resizeCanvas();
 
   function spawnRipple(strength = 1) {
@@ -3361,19 +3366,21 @@
     updateOrganicTimers(now, dt);
     updateTargets(now, dt);
 
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = (window.visualViewport && window.visualViewport.width) || window.innerWidth;
+    const h = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
     const palette = resolveFacePalette(now);
 
     // Fondo negro puro (#000000)
     ctx.fillStyle = BG;
     ctx.fillRect(0, 0, w, h);
 
-    const minDim = Math.min(w, h);
-    const baseScale = Math.max(0.55, Math.min(1.85, minDim / 560));
+    // Escala adaptable a móviles verticales, horizontales (en base), tablets, escritorios y mini pantallas
+    const baseScale = Math.max(0.36, Math.min(1.85, Math.min(w / 500, h / 470)));
+    const isPortrait = h > w * 1.25;
+    const isShortLandscape = h <= 460;
 
     const centerX = w / 2;
-    const centerY = h / 2 - 12 * baseScale;
+    const centerY = isPortrait ? h * 0.45 : isShortLandscape ? h * 0.43 : h / 2 - 12 * baseScale;
 
     drawAmbientAura(centerX, centerY, baseScale, now, palette);
     drawParticles(centerX, centerY, baseScale, now, dt);
@@ -3390,8 +3397,8 @@
     const eyeRadius = 44 * baseScale;
     const eyeOffsetX = 92 * baseScale;
 
-    const faceCenterX = w / 2 + anim.gazeX * baseScale;
-    const faceCenterY = h / 2 - 18 * baseScale + anim.gazeY * baseScale;
+    const faceCenterX = centerX + anim.gazeX * baseScale;
+    const faceCenterY = centerY - 6 * baseScale + anim.gazeY * baseScale;
     const leftEyeX = faceCenterX - eyeOffsetX;
     const rightEyeX = faceCenterX + eyeOffsetX;
     const activeExprShape =
@@ -3438,16 +3445,16 @@
     drawCheekAccents(leftEyeX, rightEyeX, faceCenterY, baseScale);
     drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, faceCenterY, baseScale, now);
 
-    const mouthX = w / 2 + anim.gazeX * 0.45 * baseScale;
-    const mouthY = h / 2 + 108 * baseScale + anim.gazeY * 0.35 * baseScale;
+    const mouthX = centerX + anim.gazeX * 0.45 * baseScale;
+    const mouthY = centerY + 120 * baseScale + anim.gazeY * 0.35 * baseScale;
     drawMouth(mouthX, mouthY, baseScale);
 
     ctx.restore();
 
     drawConfettiAndSpark(centerX, centerY, eyeW, eyeH, baseScale, now, dt);
     drawIdleToy(w, h, baseScale, now);
-    drawListeningIndicator(w / 2, mouthY + 46 * baseScale, baseScale, now);
-    drawThinkingDots(w / 2, mouthY + 42 * baseScale, baseScale, now);
+    drawListeningIndicator(centerX, mouthY + 42 * baseScale, baseScale, now);
+    drawThinkingDots(centerX, mouthY + 38 * baseScale, baseScale, now);
 
     requestAnimationFrame(render);
   }
