@@ -4,40 +4,80 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=19" />
+  <link rel="stylesheet" href="/static/style.css?v=20" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
     <canvas id="face-canvas"></canvas>
 
     <div id="user-bar" class="user-bar hidden">
-      <button id="profile-btn" class="user-pill" type="button" title="Perfil, memoria y voz">
+      <button id="menu-toggle-btn" class="user-pill menu-toggle-pill" type="button" aria-expanded="false" aria-controls="main-menu-panel" title="Abrir menú de Chuzy">
         <img id="user-avatar" class="user-avatar hidden" alt="" />
         <span id="user-dot" class="user-dot"></span>
-        <span id="user-name-label">Usuario</span>
-        <span class="gear">⚙</span>
-      </button>
-      <button id="hoy-btn" class="user-pill" type="button" title="Tareas, hábitos y Pomodoro">
-        📋 Hoy <span id="hoy-badge" class="hoy-badge hidden">0</span>
-      </button>
-      <button id="gestures-btn" class="user-pill" type="button" title="Expresiones y animaciones de Chuzy">
-        🎭 Gestos
-      </button>
-      <button id="color-btn" class="user-pill color-pill" type="button" title="Cambiar color de Chuzy">
-        <span id="color-btn-swatch" class="color-btn-swatch"></span>
-        Color
-      </button>
-      <button id="wake-toggle-btn" class="user-pill wake-pill" type="button" title="Escucha manos libres diciendo 'Chuzy' o 'Hola Chuzy'">
-        🎙 "Chuzy" / "Hola Chuzy"
-      </button>
-      <button id="captions-toggle-btn" class="user-pill wake-pill" type="button" title="Mostrar u ocultar subtítulos">
-        💬 Subtítulos
-      </button>
-      <span id="usage-pill" class="user-pill usage-pill" title="Consultas usadas hoy frente al límite diario">0/50</span>
-      <button id="logout-btn" class="user-pill logout-pill" type="button" title="Cerrar sesión">
-        Salir
+        <span class="menu-glyph" aria-hidden="true">☰</span>
+        <span>Menú</span>
+        <span id="menu-hoy-dot" class="hoy-badge hidden">0</span>
       </button>
     </div>
+
+    <aside id="main-menu-panel" class="main-menu-panel hidden" role="dialog" aria-label="Menú de Chuzy">
+      <div class="menu-account-card">
+        <div class="menu-account-meta">
+          <span id="user-name-label" class="menu-user-name">Usuario</span>
+          <span id="menu-username-label" class="menu-username-sub">@usuario</span>
+        </div>
+        <div class="menu-account-right">
+          <span id="usage-pill" class="user-pill usage-pill" title="Consultas usadas hoy frente al límite diario">0/50</span>
+          <button id="menu-close-btn" class="color-popover-close" type="button" aria-label="Cerrar menú">✕</button>
+        </div>
+      </div>
+
+      <div class="menu-section-label">Chuzy y productividad</div>
+      <div class="menu-list">
+        <button id="profile-btn" class="menu-item-btn" type="button" title="Perfil, memoria y voz">
+          <span class="menu-item-left"><span class="menu-item-ico">⚙</span><span>Perfil, memoria y voz</span></span>
+          <span class="menu-item-chevron">›</span>
+        </button>
+        <button id="hoy-btn" class="menu-item-btn" type="button" title="Tareas, hábitos y Pomodoro">
+          <span class="menu-item-left"><span class="menu-item-ico">📋</span><span>Hoy · Tareas y Pomodoro</span></span>
+          <span class="menu-item-right">
+            <span id="hoy-badge" class="hoy-badge hidden">0</span>
+            <span class="menu-item-chevron">›</span>
+          </span>
+        </button>
+        <button id="gestures-btn" class="menu-item-btn" type="button" title="Expresiones y animaciones de Chuzy">
+          <span class="menu-item-left"><span class="menu-item-ico">🎭</span><span>Gestos y animaciones</span></span>
+          <span class="menu-item-chevron">›</span>
+        </button>
+        <button id="color-btn" class="menu-item-btn" type="button" title="Cambiar color de Chuzy">
+          <span class="menu-item-left">
+            <span id="color-btn-swatch" class="color-btn-swatch"></span>
+            <span>Color de Chuzy</span>
+          </span>
+          <span id="menu-color-hex" class="menu-item-tag">#00E5FF</span>
+        </button>
+      </div>
+
+      <div class="menu-section-label">Audio y pantalla</div>
+      <div class="menu-list">
+        <button id="wake-toggle-btn" class="menu-item-btn wake-pill" type="button" title="Escucha manos libres diciendo 'Chuzy' o 'Hola Chuzy'">
+          🎙 "Chuzy" / "Hola Chuzy"
+        </button>
+        <button id="captions-toggle-btn" class="menu-item-btn wake-pill" type="button" title="Mostrar u ocultar subtítulos">
+          💬 Subtítulos
+        </button>
+        <button id="menu-fullscreen-btn" class="menu-item-btn" type="button" title="Pantalla completa (F)">
+          <span class="menu-item-left"><span class="menu-item-ico">⛶</span><span>Pantalla completa</span></span>
+          <span class="menu-item-tag">F</span>
+        </button>
+      </div>
+
+      <div class="menu-footer">
+        <button id="logout-btn" class="menu-logout-btn" type="button" title="Cerrar sesión">
+          Cerrar sesión
+        </button>
+      </div>
+    </aside>
 
     <button id="fullscreen-btn" class="corner-btn" title="Pantalla completa (F)" aria-label="Pantalla completa">
       ⛶
@@ -272,6 +312,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=25"></script>
+  <script src="/static/face.js?v=26"></script>
 </body>
 </html>

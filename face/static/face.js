@@ -14,6 +14,13 @@
 
   const userBar = document.getElementById("user-bar");
   const bottomDock = document.getElementById("bottom-dock");
+  const menuToggleBtn = document.getElementById("menu-toggle-btn");
+  const mainMenuPanel = document.getElementById("main-menu-panel");
+  const menuCloseBtn = document.getElementById("menu-close-btn");
+  const menuUsernameLabel = document.getElementById("menu-username-label");
+  const menuHoyDot = document.getElementById("menu-hoy-dot");
+  const menuColorHex = document.getElementById("menu-color-hex");
+  const menuFullscreenBtn = document.getElementById("menu-fullscreen-btn");
   const profileBtn = document.getElementById("profile-btn");
   const userAvatar = document.getElementById("user-avatar");
   const userDot = document.getElementById("user-dot");
@@ -141,6 +148,10 @@
       if (hoyBadge) {
         hoyBadge.textContent = String(pendingCount);
         hoyBadge.classList.toggle("hidden", pendingCount <= 0);
+      }
+      if (menuHoyDot) {
+        menuHoyDot.textContent = String(pendingCount);
+        menuHoyDot.classList.toggle("hidden", pendingCount <= 0);
       }
     }
     if (timerObj && Number(timerObj.remaining_seconds) > 0) {
@@ -485,6 +496,7 @@
 
     if (colorCustomInput) colorCustomInput.value = normalized;
     if (colorHexLabel) colorHexLabel.textContent = normalized.toUpperCase();
+    if (menuColorHex) menuColorHex.textContent = normalized.toUpperCase();
     if (colorSwatchesWrap) {
       colorSwatchesWrap.querySelectorAll(".color-swatch").forEach((btn) => {
         const swatchColor = normalizeHexColor(btn.dataset.color || "");
@@ -497,11 +509,30 @@
     }
   }
 
-  function positionColorPopover() {
-    if (!colorPopover || !userBar) return;
+  function positionPopoverUnderBar(el) {
+    if (!el || !userBar) return;
     const rect = userBar.getBoundingClientRect();
     const topPx = Math.max(54, Math.round((rect.height > 0 ? rect.bottom : 54) + 8));
-    colorPopover.style.top = `${topPx}px`;
+    el.style.top = `${topPx}px`;
+  }
+
+  function positionColorPopover() {
+    positionPopoverUnderBar(colorPopover);
+  }
+
+  function openMainMenu() {
+    if (!mainMenuPanel || !currentUser) return;
+    closeColorPopover();
+    positionPopoverUnderBar(mainMenuPanel);
+    mainMenuPanel.classList.remove("hidden");
+    if (menuToggleBtn) menuToggleBtn.setAttribute("aria-expanded", "true");
+  }
+
+  function closeMainMenu() {
+    if (mainMenuPanel) {
+      mainMenuPanel.classList.add("hidden");
+    }
+    if (menuToggleBtn) menuToggleBtn.setAttribute("aria-expanded", "false");
   }
 
   function closeColorPopover() {
@@ -1530,6 +1561,9 @@
       }
     } catch (_) {}
     userNameLabel.textContent = user.display_name || user.username;
+    if (menuUsernameLabel) menuUsernameLabel.textContent = `@${user.username}`;
+    closeMainMenu();
+    closeColorPopover();
     if (user.avatar_url) {
       userAvatar.src = user.avatar_url;
       userAvatar.classList.remove("hidden");
@@ -1550,6 +1584,7 @@
 
   function openProfileModal() {
     if (!currentUser) return;
+    closeMainMenu();
     closeColorPopover();
     profileUsernameSub.textContent = `@${currentUser.username}`;
     profileDisplayName.value = currentUser.display_name || "";
@@ -1806,6 +1841,8 @@
     hoyBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       if (!currentUser || !hoyOverlay) return;
+      closeMainMenu();
+      closeColorPopover();
       hoyOverlay.classList.remove("hidden");
       syncWakeWordState();
       refreshHoyData();
@@ -1895,10 +1932,42 @@
     });
   }
 
+  if (menuToggleBtn && mainMenuPanel) {
+    menuToggleBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!currentUser) return;
+      if (mainMenuPanel.classList.contains("hidden")) {
+        openMainMenu();
+      } else {
+        closeMainMenu();
+      }
+    });
+    mainMenuPanel.addEventListener("click", (event) => {
+      event.stopPropagation();
+    });
+    mainMenuPanel.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+    });
+  }
+  if (menuCloseBtn) {
+    menuCloseBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeMainMenu();
+    });
+  }
+  if (menuFullscreenBtn) {
+    menuFullscreenBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeMainMenu();
+      toggleFullscreen();
+    });
+  }
+
   if (gesturesBtn && gesturesOverlay) {
     gesturesBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       if (!currentUser) return;
+      closeMainMenu();
       closeColorPopover();
       gesturesOverlay.classList.remove("hidden");
       syncWakeWordState();
@@ -1909,6 +1978,7 @@
     colorBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       if (!currentUser) return;
+      closeMainMenu();
       const willOpen = colorPopover.classList.contains("hidden");
       if (willOpen) {
         positionColorPopover();
@@ -1920,6 +1990,9 @@
     window.addEventListener("resize", () => {
       if (!colorPopover.classList.contains("hidden")) {
         positionColorPopover();
+      }
+      if (mainMenuPanel && !mainMenuPanel.classList.contains("hidden")) {
+        positionPopoverUnderBar(mainMenuPanel);
       }
     });
     colorPopover.addEventListener("click", (event) => {
@@ -1973,6 +2046,15 @@
     ) {
       closeColorPopover();
     }
+    if (
+      mainMenuPanel &&
+      !mainMenuPanel.classList.contains("hidden") &&
+      !mainMenuPanel.contains(event.target) &&
+      event.target !== menuToggleBtn &&
+      !(menuToggleBtn && menuToggleBtn.contains(event.target))
+    ) {
+      closeMainMenu();
+    }
   });
   if (gesturesCloseBtn && gesturesOverlay) {
     gesturesCloseBtn.addEventListener("click", () => {
@@ -2021,6 +2103,8 @@
 
   logoutBtn.addEventListener("click", async (event) => {
     event.stopPropagation();
+    closeMainMenu();
+    closeColorPopover();
     showCaptions("", "");
     if (isRecording) stopBrowserRecording(true);
     if (isPlayingAudio || isDecodingAudio) stopBrowserPlayback(false);
@@ -2319,6 +2403,14 @@
     if (currentUser) {
       unlockAudioContext();
     }
+    if (event.code === "Escape" && colorPopover && !colorPopover.classList.contains("hidden")) {
+      closeColorPopover();
+      return;
+    }
+    if (event.code === "Escape" && mainMenuPanel && !mainMenuPanel.classList.contains("hidden")) {
+      closeMainMenu();
+      return;
+    }
     if (event.code === "Escape" && !profileOverlay.classList.contains("hidden")) {
       profileOverlay.classList.add("hidden");
       syncWakeWordState();
@@ -2356,6 +2448,14 @@
 
   stage.addEventListener("click", (event) => {
     if (event.target === fullscreenBtn) return;
+    if (mainMenuPanel && !mainMenuPanel.classList.contains("hidden")) {
+      closeMainMenu();
+      return;
+    }
+    if (colorPopover && !colorPopover.classList.contains("hidden")) {
+      closeColorPopover();
+      return;
+    }
     triggerInteraction();
   });
 
