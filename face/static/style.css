@@ -1044,6 +1044,30 @@ body {
   box-shadow: 0 0 12px rgba(var(--chuzy-accent-rgb), 0.36);
 }
 
+.wardrobe-random-row {
+  margin-top: 10px;
+}
+
+.wardrobe-random-btn {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--chuzy-accent-rgb), 0.42);
+  background: rgba(var(--chuzy-accent-rgb), 0.14);
+  color: #eafbff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.wardrobe-random-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(var(--chuzy-accent-rgb), 0.88);
+  background: rgba(var(--chuzy-accent-rgb), 0.24);
+  box-shadow: 0 0 14px rgba(var(--chuzy-accent-rgb), 0.26);
+}
+
 @media (max-width: 520px) {
   .profile-wardrobe-grid {
     grid-template-columns: 1fr;

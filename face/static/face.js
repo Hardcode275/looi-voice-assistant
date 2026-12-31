@@ -44,6 +44,9 @@
   const wardrobePanelMustaches = document.getElementById("wardrobe-panel-mustaches");
   const menuWardrobeIco = document.getElementById("menu-wardrobe-ico");
   const menuWardrobeTag = document.getElementById("menu-wardrobe-tag");
+  const menuRandomBtn = document.getElementById("menu-random-btn");
+  const menuRandomTag = document.getElementById("menu-random-tag");
+  const wardrobeRandomBtn = document.getElementById("wardrobe-random-btn");
   const hatOptionsWrap = document.getElementById("hat-options");
   const hatNoneBtn = document.getElementById("hat-none-btn");
   const mustacheOptionsWrap = document.getElementById("mustache-options");
@@ -139,6 +142,37 @@
     solid: { label: "Línea sólida", hint: "Trazo continuo activo" },
     none: { label: "Sin línea", hint: "Desactivada" },
   };
+  const RANDOM_FACE_COLORS = [
+    "#00e5ff",
+    "#38ff8c",
+    "#b066ff",
+    "#ff4fa3",
+    "#ffb020",
+    "#ff5252",
+    "#4d8dff",
+    "#f2f7ff",
+  ];
+  const RANDOM_EXPRESSIONS = [
+    { id: "happy", tag: "😄 Feliz" },
+    { id: "laugh", tag: "😆 Risa" },
+    { id: "love", tag: "😍 Enamorado" },
+    { id: "starry", tag: "🤩 Deslumbrado" },
+    { id: "cool", tag: "😎 Genial" },
+    { id: "complicit", tag: "😏 Complicidad" },
+    { id: "confident", tag: "💪 Seguro" },
+    { id: "curious", tag: "🤔 Curioso" },
+    { id: "skeptical", tag: "🤨 Escéptico" },
+    { id: "oops", tag: "😅 Oops" },
+    { id: "shy", tag: "😳 Vergüenza" },
+    { id: "surprised", tag: "😲 Sorpresa" },
+    { id: "shock", tag: "😱 Shock" },
+    { id: "dizzy", tag: "😵 Mareado" },
+    { id: "sleepy", tag: "😴 Dormido" },
+    { id: "angry", tag: "😠 Enfado" },
+    { id: "sad", tag: "😢 Tristeza" },
+    { id: "thinking", tag: "💭 Pensando" },
+    { id: "listening", tag: "🎙 Escuchando" },
+  ];
 
   let authMode = "login"; // login | register
   let currentUser = null;
@@ -797,6 +831,42 @@
     const normalized = normalizeFaceVisor(visor);
     applyThemeVisor(normalized, true);
     await persistAppearancePreferences({ face_visor: normalized });
+  }
+
+  function pickRandomItem(items, exclude) {
+    const pool = items.length > 1 && exclude !== undefined
+      ? items.filter((item) => item !== exclude)
+      : items;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  async function randomizeChuzyStyle() {
+    if (!currentUser) return;
+    const nextColor = pickRandomItem(RANDOM_FACE_COLORS, userFaceColor);
+    const hatPool = Object.keys(HAT_META).filter((k) => k !== "none");
+    const nextHat = pickRandomItem(hatPool, userFaceHat);
+    const nextMustache = pickRandomItem(Object.keys(MUSTACHE_META), userFaceMustache);
+    const nextVisor = Math.random() < 0.72 ? "solid" : "none";
+    const exprPool = RANDOM_EXPRESSIONS.filter((e) => e.id !== currentEmotion);
+    const nextExpr = pickRandomItem(exprPool.length ? exprPool : RANDOM_EXPRESSIONS);
+
+    applyThemeColor(nextColor, true);
+    applyThemeHat(nextHat, true);
+    applyThemeMustache(nextMustache, true);
+    applyThemeVisor(nextVisor, true);
+
+    idleToy = null;
+    setEmotionHint(nextExpr.id, 6500);
+    triggerMotion("nod", 550);
+    spawnRipple(1.1);
+    if (menuRandomTag) menuRandomTag.textContent = nextExpr.tag;
+
+    await persistAppearancePreferences({
+      face_color: nextColor,
+      face_hat: nextHat,
+      face_mustache: nextMustache,
+      face_visor: nextVisor,
+    });
   }
 
   async function persistUserColor(hex, immediate = false) {
@@ -2375,6 +2445,18 @@
   if (profileVisorSelect) {
     profileVisorSelect.addEventListener("change", () => {
       applyThemeVisor(profileVisorSelect.value, false);
+    });
+  }
+  if (menuRandomBtn) {
+    menuRandomBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      randomizeChuzyStyle();
+    });
+  }
+  if (wardrobeRandomBtn) {
+    wardrobeRandomBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      randomizeChuzyStyle();
     });
   }
   document.addEventListener("click", (event) => {

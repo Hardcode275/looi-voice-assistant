@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=23" />
+  <link rel="stylesheet" href="/static/style.css?v=24" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -56,12 +56,19 @@
           </span>
           <span id="menu-color-hex" class="menu-item-tag">#00E5FF</span>
         </button>
-        <button id="wardrobe-btn" class="menu-item-btn" type="button" title="Sombreros y bigotes de Chuzy">
+        <button id="wardrobe-btn" class="menu-item-btn" type="button" title="Sombreros, bigotes y línea orbital">
           <span class="menu-item-left">
             <span id="menu-wardrobe-ico" class="menu-item-ico">🧢</span>
             <span>Vestimenta</span>
           </span>
           <span id="menu-wardrobe-tag" class="menu-item-tag">Gorra</span>
+        </button>
+        <button id="menu-random-btn" class="menu-item-btn" type="button" title="Cambiar color, vestimenta y expresión al azar">
+          <span class="menu-item-left">
+            <span class="menu-item-ico">🎲</span>
+            <span>Estilo al azar</span>
+          </span>
+          <span id="menu-random-tag" class="menu-item-tag">Aleatorio</span>
         </button>
       </div>
 
@@ -173,6 +180,12 @@
         </div>
         <button id="visor-toggle-btn" class="wardrobe-visor-toggle active" type="button" aria-pressed="true">
           Activada
+        </button>
+      </div>
+
+      <div class="color-custom-row wardrobe-random-row">
+        <button id="wardrobe-random-btn" class="wardrobe-random-btn" type="button" title="Elegir color, sombrero, bigote y gesto aleatorio">
+          🎲 Estilo al azar (color, ropa y gesto)
         </button>
       </div>
     </div>
@@ -414,6 +427,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=36"></script>
+  <script src="/static/face.js?v=37"></script>
 </body>
 </html>
