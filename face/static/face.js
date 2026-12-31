@@ -337,17 +337,18 @@
 
   function setEmotionHint(emotion, durationMs = 7500) {
     const allowed = new Set([
-      "happy", "laugh", "neutral", "curious", "surprised", "shock",
-      "shy", "complicit", "confident", "oops", "angry", "sad", "thinking",
+      "happy", "laugh", "love", "starry", "cool", "neutral", "curious", "skeptical",
+      "surprised", "shock", "shy", "complicit", "confident", "oops", "dizzy", "sleepy",
+      "angry", "sad", "thinking",
     ]);
     currentEmotion = allowed.has(emotion) ? emotion : "neutral";
     emotionUntil = performance.now() + durationMs;
     lastInteractionAt = performance.now();
-    if (currentEmotion === "happy" || currentEmotion === "confident") {
+    if (currentEmotion === "happy" || currentEmotion === "confident" || currentEmotion === "cool") {
       triggerMotion("nod");
-    } else if (currentEmotion === "laugh") {
+    } else if (currentEmotion === "laugh" || currentEmotion === "starry" || currentEmotion === "love") {
       triggerMotion("nod", 720);
-    } else if (currentEmotion === "oops" || currentEmotion === "angry") {
+    } else if (currentEmotion === "oops" || currentEmotion === "angry" || currentEmotion === "dizzy") {
       triggerMotion("shake");
     }
   }
@@ -442,6 +443,7 @@
     cheekGlow: 0,
     tilt: 0,
     lidTop: 0,
+    lidAsym: 0,
     lidSlant: 0,
     crescentL: 0,
     crescentR: 0,
@@ -2304,6 +2306,53 @@
       t.mouthSmile = -0.36;
       t.cheekGlow = 0.0;
       t.tilt = 0.06;
+    } else if (currentEmotion === "love") {
+      t.scaleX = 1.06;
+      t.scaleY = 1.06;
+      t.cheekGlow = 0.85;
+      t.mouthSmile = 0.68;
+      t.glow = 1.32;
+      t.tilt = Math.sin(now * 0.004) * 0.05;
+    } else if (currentEmotion === "starry") {
+      t.scaleX = 1.15;
+      t.scaleY = 1.24;
+      t.cheekGlow = 0.72;
+      t.mouthOpen = Math.max(t.mouthOpen, 0.28);
+      t.mouthSmile = 0.65;
+      t.glow = 1.42;
+    } else if (currentEmotion === "dizzy") {
+      t.scaleX = 1.06;
+      t.scaleY = 1.06;
+      t.gazeX = Math.sin(now * 0.008) * 14;
+      t.gazeY = Math.cos(now * 0.008) * 8;
+      t.tilt = Math.sin(now * 0.006) * 0.11;
+      t.mouthOpen = Math.max(t.mouthOpen, 0.22);
+      t.mouthSmile = -0.08;
+      t.cheekGlow = 0.0;
+    } else if (currentEmotion === "sleepy") {
+      const breathe = Math.sin(now * 0.002);
+      t.sleepy = 1.0;
+      t.lidTop = 0.60 + breathe * 0.07;
+      t.gazeY = 9;
+      t.tilt = 0.06 + breathe * 0.025;
+      t.glow = 0.72;
+      t.mouthSmile = 0.04;
+      t.mouthOpen = Math.max(t.mouthOpen, 0.18 + Math.max(0, Math.sin(now * 0.0025)) * 0.18);
+      t.cheekGlow = 0.05;
+    } else if (currentEmotion === "skeptical") {
+      t.lidTop = 0.30;
+      t.lidAsym = 0.28;
+      t.lidSlant = -0.10;
+      t.gazeX = -14;
+      t.gazeY = -4;
+      t.eyeAsym = 0.18;
+      t.tilt = 0.09;
+      t.mouthSmile = -0.10;
+    } else if (currentEmotion === "cool") {
+      t.lidTop = 0.16;
+      t.mouthSmile = 0.62;
+      t.tilt = -0.05;
+      t.glow = 1.25;
     }
   }
 
@@ -2311,6 +2360,18 @@
     const activeExpr = now < emotionUntil ? currentEmotion : "";
     if (activeMotion && activeMotion.kind === "celebrate") {
       return { eyeColor: "#28ffd6", auraRgb: "40, 255, 214" };
+    }
+    if (activeExpr === "love") {
+      return { eyeColor: "#ff66b2", auraRgb: "255, 102, 178" };
+    }
+    if (activeExpr === "starry") {
+      return { eyeColor: "#2bffdd", auraRgb: "255, 224, 102" };
+    }
+    if (activeExpr === "cool") {
+      return { eyeColor: "#00f0ff", auraRgb: "0, 240, 255" };
+    }
+    if (activeExpr === "sleepy") {
+      return { eyeColor: "#38b6ff", auraRgb: "56, 182, 255" };
     }
     if (activeExpr === "laugh" || activeExpr === "happy") {
       return { eyeColor: "#1effd8", auraRgb: "30, 255, 216" };
@@ -2378,6 +2439,7 @@
       cheekGlow: 0.18,
       tilt: 0.0,
       lidTop: 0.0,
+      lidAsym: 0.0,
       lidSlant: 0.0,
       crescentL: 0.0,
       crescentR: 0.0,
@@ -2470,6 +2532,7 @@
     anim.cheekGlow = lerp(anim.cheekGlow, t.cheekGlow, dt * 6);
     anim.tilt = lerp(anim.tilt, t.tilt, dt * 7);
     anim.lidTop = lerp(anim.lidTop, t.lidTop, dt * 10);
+    anim.lidAsym = lerp(anim.lidAsym, t.lidAsym, dt * 10);
     anim.lidSlant = lerp(anim.lidSlant, t.lidSlant, dt * 10);
     anim.crescentL = lerp(anim.crescentL, t.crescentL, dt * 11);
     anim.crescentR = lerp(anim.crescentR, t.crescentR, dt * 11);
@@ -2617,7 +2680,9 @@
     now,
     sideSign = -1,
     crescentAmount = 0,
-    eyeColor = CYAN
+    eyeColor = CYAN,
+    lidTopOverride = null,
+    eyeShape = "default"
   ) {
     ctx.save();
     ctx.translate(cx, cy);
@@ -2627,6 +2692,48 @@
 
     ctx.shadowColor = eyeColor;
     ctx.shadowBlur = 32 * glowScale;
+
+    // Corazón brillante para expresión "love"
+    if (eyeShape === "love" && blinkAmount < 0.65) {
+      const beat = 1 + Math.sin(now * 0.01) * 0.07;
+      const hw = w * 0.56 * beat;
+      const hh = effectiveH * 0.46 * beat;
+      ctx.fillStyle = eyeColor;
+      ctx.beginPath();
+      ctx.moveTo(0, hh * 0.92);
+      ctx.bezierCurveTo(-hw * 1.15, hh * 0.2, -hw * 0.95, -hh * 0.95, 0, -hh * 0.34);
+      ctx.bezierCurveTo(hw * 0.95, -hh * 0.95, hw * 1.15, hh * 0.2, 0, hh * 0.92);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255, 255, 255, 0.36)";
+      ctx.beginPath();
+      ctx.ellipse(-hw * 0.34, -hh * 0.34, hw * 0.14, hh * 0.12, -0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    // Espiral giratoria para expresión "dizzy"
+    if (eyeShape === "dizzy" && blinkAmount < 0.65) {
+      const rot = now * 0.007 * sideSign;
+      const maxR = Math.min(w, effectiveH) * 0.44;
+      ctx.strokeStyle = eyeColor;
+      ctx.lineWidth = Math.max(6.5, w * 0.09);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      const steps = 46;
+      for (let i = 0; i <= steps; i++) {
+        const frac = i / steps;
+        const ang = rot + frac * Math.PI * 4.4;
+        const rr = frac * maxR;
+        const px = Math.cos(ang) * rr;
+        const py = Math.sin(ang) * rr;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
 
     // Modo arco feliz invertido (^ ^) o guiño asimétrico
     if (crescentAmount > 0.45 && blinkAmount < 0.5) {
@@ -2711,14 +2818,39 @@
       eyeCtx.fillRect(-w / 2, scanY - 16, w, 32);
     }
 
+    // Estrella brillante interior para expresión "starry"
+    if (eyeShape === "starry" && effectiveH > 32) {
+      const starScale = 1 + Math.sin(now * 0.01) * 0.12;
+      const starR = Math.min(w, effectiveH) * 0.28 * starScale;
+      const sx = anim.gazeX * 0.35;
+      const sy = anim.gazeY * 0.35;
+      eyeCtx.save();
+      eyeCtx.translate(sx, sy);
+      eyeCtx.rotate(Math.sin(now * 0.003) * 0.18);
+      eyeCtx.fillStyle = "#fff5a8";
+      eyeCtx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const ang = (i * Math.PI) / 4;
+        const rr = i % 2 === 0 ? starR : starR * 0.36;
+        const px = Math.cos(ang) * rr;
+        const py = Math.sin(ang) * rr;
+        if (i === 0) eyeCtx.moveTo(px, py);
+        else eyeCtx.lineTo(px, py);
+      }
+      eyeCtx.closePath();
+      eyeCtx.fill();
+      eyeCtx.restore();
+    }
+
     eyeCtx.restore();
 
     // Recortes transparentes (párpado superior e inferior curvo) sin cajas negras sobre el aura
     eyeCtx.globalCompositeOperation = "destination-out";
     eyeCtx.fillStyle = "#000000";
 
-    if ((anim.lidTop > 0.02 || Math.abs(anim.lidSlant) > 0.02) && effectiveH > 20) {
-      const baseCut = -effectiveH / 2 + effectiveH * anim.lidTop;
+    const actualLidTop = lidTopOverride !== null ? lidTopOverride : anim.lidTop;
+    if ((actualLidTop > 0.02 || Math.abs(anim.lidSlant) > 0.02) && effectiveH > 20) {
+      const baseCut = -effectiveH / 2 + effectiveH * actualLidTop;
       const slantDelta = effectiveH * 0.34 * anim.lidSlant;
       const leftDrop = sideSign < 0 ? baseCut - slantDelta * 0.55 : baseCut + slantDelta * 0.55;
       const rightDrop = sideSign < 0 ? baseCut + slantDelta * 0.55 : baseCut - slantDelta * 0.55;
@@ -2893,6 +3025,116 @@
         ctx.fill();
         ctx.fillStyle = "rgba(0, 175, 255, 0.90)";
       }
+    }
+
+    // 8. Enamorado: corazoncitos flotantes suaves
+    if (expr === "love") {
+      ctx.fillStyle = "#ff70b8";
+      ctx.shadowColor = "#ff70b8";
+      ctx.shadowBlur = 14;
+      for (let i = 0; i < 3; i++) {
+        const cyc = (now * 0.00055 + i * 0.33) % 1;
+        const side = i === 1 ? 0 : i === 0 ? -1 : 1;
+        const hx = (leftEyeX + rightEyeX) / 2 + side * eyeW * 1.1 + Math.sin(cyc * 6) * 8 * baseScale;
+        const hy = eyeY - eyeH * 0.45 - cyc * 65 * baseScale;
+        const s = (9 - i * 1.2) * baseScale;
+        ctx.save();
+        ctx.globalAlpha = fade * Math.sin(cyc * Math.PI);
+        ctx.translate(hx, hy);
+        ctx.beginPath();
+        ctx.moveTo(0, s * 0.8);
+        ctx.bezierCurveTo(-s * 1.1, s * 0.1, -s * 0.9, -s * 0.9, 0, -s * 0.3);
+        ctx.bezierCurveTo(s * 0.9, -s * 0.9, s * 1.1, s * 0.1, 0, s * 0.8);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // 9. Deslumbrado (starry): destellos dorados alrededor
+    if (expr === "starry") {
+      ctx.strokeStyle = "#ffe66d";
+      ctx.shadowColor = "#ffe66d";
+      ctx.shadowBlur = 16;
+      ctx.lineWidth = Math.max(2.2, 2.8 * baseScale);
+      const pts = [
+        [leftEyeX - eyeW * 0.78, eyeY - eyeH * 0.56],
+        [rightEyeX + eyeW * 0.78, eyeY - eyeH * 0.56],
+        [(leftEyeX + rightEyeX) / 2, eyeY - eyeH * 0.85],
+      ];
+      pts.forEach(([sx, sy], idx) => {
+        const r = (10 + Math.sin(now * 0.012 + idx) * 4) * baseScale;
+        ctx.beginPath();
+        ctx.moveTo(sx - r, sy);
+        ctx.lineTo(sx + r, sy);
+        ctx.moveTo(sx, sy - r);
+        ctx.lineTo(sx, sy + r);
+        ctx.stroke();
+      });
+    }
+
+    // 10. Mareado (dizzy): halo giratorio arriba de los ojos
+    if (expr === "dizzy") {
+      const midX = (leftEyeX + rightEyeX) / 2;
+      const hy = eyeY - eyeH * 0.78;
+      ctx.strokeStyle = "#7cf4ff";
+      ctx.shadowColor = "#7cf4ff";
+      ctx.shadowBlur = 12;
+      ctx.lineWidth = Math.max(2, 2.4 * baseScale);
+      for (let i = 0; i < 3; i++) {
+        const ang = now * 0.005 + (i * Math.PI * 2) / 3;
+        const px = midX + Math.cos(ang) * 58 * baseScale;
+        const py = hy + Math.sin(ang) * 11 * baseScale;
+        ctx.beginPath();
+        ctx.arc(px, py, 4.5 * baseScale, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // 11. Escéptico (skeptical): signo ? flotando junto al ojo derecho
+    if (expr === "skeptical") {
+      ctx.fillStyle = "#ffe66d";
+      ctx.shadowColor = "#ffe66d";
+      ctx.shadowBlur = 14;
+      ctx.font = `800 ${Math.round(30 * baseScale)}px system-ui, sans-serif`;
+      ctx.fillText("?", rightEyeX + eyeW * 0.72, eyeY - eyeH * 0.35 + Math.sin(now * 0.007) * 4 * baseScale);
+    }
+
+    // 12. Genial (cool): visor/gafas futuristas neón sobre ambos ojos
+    if (expr === "cool") {
+      const lensW = eyeW * 1.18;
+      const lensH = eyeH * 0.62;
+      const lensY = eyeY - lensH * 0.56;
+      const midX = (leftEyeX + rightEyeX) / 2;
+      ctx.strokeStyle = "#00f0ff";
+      ctx.shadowColor = "#00f0ff";
+      ctx.shadowBlur = 18;
+      ctx.lineWidth = Math.max(3, 3.6 * baseScale);
+      ctx.fillStyle = "rgba(0, 14, 24, 0.76)";
+      for (const lx of [leftEyeX, rightEyeX]) {
+        ctx.beginPath();
+        ctx.roundRect(lx - lensW / 2, lensY, lensW, lensH, 14 * baseScale);
+        ctx.fill();
+        ctx.stroke();
+        // Reflejo diagonal en el cristal
+        ctx.save();
+        ctx.strokeStyle = "rgba(215, 252, 255, 0.55)";
+        ctx.lineWidth = Math.max(2.5, 3.4 * baseScale);
+        ctx.beginPath();
+        ctx.moveTo(lx - lensW * 0.25, lensY + lensH * 0.18);
+        ctx.lineTo(lx - lensW * 0.02, lensY + lensH * 0.82);
+        ctx.stroke();
+        ctx.restore();
+      }
+      // Puente del visor
+      ctx.beginPath();
+      ctx.moveTo(leftEyeX + lensW / 2, lensY + lensH * 0.32);
+      ctx.lineTo(rightEyeX - lensW / 2, lensY + lensH * 0.32);
+      ctx.stroke();
+      // Destello lateral
+      ctx.fillStyle = "#8cff66";
+      ctx.beginPath();
+      ctx.arc(midX + (rightEyeX - leftEyeX) * 0.82, lensY + 6 * baseScale, 4 * baseScale, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     ctx.restore();
@@ -3143,6 +3385,12 @@
     const faceCenterY = h / 2 - 18 * baseScale + anim.gazeY * baseScale;
     const leftEyeX = faceCenterX - eyeOffsetX;
     const rightEyeX = faceCenterX + eyeOffsetX;
+    const activeExprShape =
+      (remote.state === "idle" || remote.state === "speaking") && now < emotionUntil
+        ? currentEmotion
+        : "default";
+    const lidTopL = Math.max(0, anim.lidTop + anim.lidAsym);
+    const lidTopR = Math.max(0, anim.lidTop - anim.lidAsym);
 
     drawRoundedEye(
       leftEyeX,
@@ -3156,7 +3404,9 @@
       now,
       -1,
       anim.crescentL,
-      palette.eyeColor
+      palette.eyeColor,
+      lidTopL,
+      activeExprShape
     );
 
     drawRoundedEye(
@@ -3171,7 +3421,9 @@
       now,
       1,
       anim.crescentR,
-      palette.eyeColor
+      palette.eyeColor,
+      lidTopR,
+      activeExprShape
     );
 
     drawCheekAccents(leftEyeX, rightEyeX, faceCenterY, baseScale);

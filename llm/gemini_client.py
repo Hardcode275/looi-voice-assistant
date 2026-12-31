@@ -25,6 +25,12 @@ ALLOWED_EMOTIONS = (
     "angry",
     "sad",
     "thinking",
+    "love",
+    "starry",
+    "dizzy",
+    "sleepy",
+    "skeptical",
+    "cool",
 )
 ALLOWED_ACTIONS = (
     "none",
@@ -364,13 +370,25 @@ def _infer_natural_emotion(user_text: str, reply_text: str, model_emotion: str) 
     r = _normalize_query(reply_text)
     combined = f"{u} {r}"
 
-    if any(w in combined for w in ("jajaja", "hehe", "jiji", "chiste", "gracioso", "divertido", "genial", "excelente", "felicidades")):
+    if any(w in combined for w in ("te quiero", "me encantas", "te amo", "hermoso", "adoro", "corazon", "amor")):
+        return "love"
+    if any(w in combined for w in ("increible", "asombroso", "emoción", "emocionante", "super", "espectacular", "estrella", "fantastico")):
+        return "starry"
+    if any(w in combined for w in ("mareado", "enredo", "confuso", "confundido", "me perdi", "complicadisimo", "vueltas")):
+        return "dizzy"
+    if any(w in combined for w in ("buenas noches", "tengo sueno", "cansado", "dormir", "descansa", "bostezo")):
+        return "sleepy"
+    if any(w in combined for w in ("en serio?", "seguro?", "hmm", "dudo", "raro", "sospechoso", "tal vez")):
+        return "skeptical"
+    if any(w in combined for w in ("pan comido", "todo bien", "facil", "genial", "que pro", "relajate")):
+        return "cool"
+    if any(w in combined for w in ("jajaja", "hehe", "jiji", "chiste", "gracioso", "divertido", "excelente", "felicidades")):
         return "laugh"
     if any(w in combined for w in ("ups", "perdon", "disculpa", "lo siento", "error", "olvide", "vaya")):
         return "oops"
-    if any(w in combined for w in ("guapo", "inteligente", "eres el mejor", "te quiero", "lindo", "gracias", "halago", "apena")):
+    if any(w in combined for w in ("guapo", "inteligente", "eres el mejor", "lindo", "gracias", "halago", "apena")):
         return "shy"
-    if any(w in combined for w in ("increible", "en serio", "no puede ser", "asombroso", "wow", "impactante", "cuidado")):
+    if any(w in combined for w in ("no puede ser", "impactante", "cuidado", "wow")):
         return "shock" if "no puede ser" in combined or "wow" in combined else "surprised"
     if any(w in combined for w in ("triste", "mal dia", "lamento", "que pena", "duro", "extrano", "solo")):
         return "sad"
@@ -473,13 +491,15 @@ class GeminiAssistant:
         if json_mode:
             blocks.append(
                 "Elige siempre una 'emocion' viva, variada y acorde al diálogo real (evita repetir 'neutral'): "
-                "usa 'laugh' al reír o celebrar, 'happy' si estás alegre, 'confident' si afirmas o animas, "
-                "'curious' si explicas o preguntas, 'complicit' si haces un comentario cómplice/ingenioso, "
-                "'surprised' o 'shock' ante algo impactante, 'oops' o 'shy' si te disculpas o recibes un halago, "
-                "'sad' ante algo triste y 'angry' si finges enfado juguetón.\n"
+                "usa 'laugh' al reír o celebrar, 'happy' si estás alegre, 'love' por cariño o gratitud profunda, "
+                "'starry' ante algo fascinante/emocionante, 'cool' con actitud relajada o confiada, "
+                "'confident' si afirmas o animas, 'curious' si explicas o preguntas, 'skeptical' si dudas, "
+                "'complicit' si haces un comentario cómplice/ingenioso, 'dizzy' ante algo confuso o enredado, "
+                "'sleepy' si hablan de dormir o descanso, 'surprised' o 'shock' ante algo impactante, "
+                "'oops' o 'shy' si te disculpas o recibes un halago, 'sad' ante algo triste y 'angry' si finges enfado juguetón.\n"
                 'Responde ÚNICAMENTE con un objeto JSON válido sin markdown: '
                 '{"texto":"<máximo 1 o 2 oraciones cortas para leer en voz alta>",'
-                '"emocion":"happy|laugh|neutral|curious|surprised|shock|shy|complicit|confident|oops|angry|sad|thinking",'
+                '"emocion":"happy|laugh|love|starry|cool|neutral|curious|skeptical|surprised|shock|shy|complicit|confident|oops|dizzy|sleepy|angry|sad|thinking",'
                 '"accion":{"tipo":"none|add_task|complete_task|add_habit|check_habit|start_timer|cancel_timer",'
                 '"titulo":"<opcional>","minutos":25}}'
             )
