@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Chuzy — Asistente Visual</title>
-  <link rel="stylesheet" href="/static/style.css?v=20" />
+  <link rel="stylesheet" href="/static/style.css?v=22" />
 </head>
 <body>
   <main id="stage" aria-label="Rostro del asistente">
@@ -56,6 +56,13 @@
           </span>
           <span id="menu-color-hex" class="menu-item-tag">#00E5FF</span>
         </button>
+        <button id="wardrobe-btn" class="menu-item-btn" type="button" title="Sombreros y bigotes de Chuzy">
+          <span class="menu-item-left">
+            <span id="menu-wardrobe-ico" class="menu-item-ico">🧢</span>
+            <span>Vestimenta</span>
+          </span>
+          <span id="menu-wardrobe-tag" class="menu-item-tag">Gorra</span>
+        </button>
       </div>
 
       <div class="menu-section-label">Audio y pantalla</div>
@@ -106,6 +113,57 @@
             <input id="color-custom-input" type="color" value="#00e5ff" aria-label="Elegir color personalizado" />
           </span>
         </label>
+      </div>
+    </div>
+
+    <div id="wardrobe-popover" class="color-popover hat-popover hidden" role="dialog" aria-label="Vestimenta de Chuzy">
+      <div class="color-popover-head">
+        <span class="color-popover-title">Vestimenta de Chuzy</span>
+        <button id="wardrobe-close-btn" class="color-popover-close" type="button" aria-label="Cerrar vestimenta">✕</button>
+      </div>
+      <div class="wardrobe-tabs" role="tablist" aria-label="Categorías de vestimenta">
+        <button id="wardrobe-tab-hats" class="wardrobe-tab active" type="button" role="tab" aria-selected="true" data-wardrobe-tab="hats">
+          🎩 Sombreros
+        </button>
+        <button id="wardrobe-tab-mustaches" class="wardrobe-tab" type="button" role="tab" aria-selected="false" data-wardrobe-tab="mustaches">
+          🥸 Bigotes
+        </button>
+      </div>
+
+      <div id="wardrobe-panel-hats">
+        <div id="hat-options" class="hat-options">
+          <button type="button" class="hat-option" data-hat="cap"><span class="hat-ico">🧢</span><span>Gorra</span></button>
+          <button type="button" class="hat-option" data-hat="tophat"><span class="hat-ico">🎩</span><span>Copa</span></button>
+          <button type="button" class="hat-option" data-hat="beanie"><span class="hat-ico">🧶</span><span>Gorro</span></button>
+          <button type="button" class="hat-option" data-hat="crown"><span class="hat-ico">👑</span><span>Corona</span></button>
+          <button type="button" class="hat-option" data-hat="wizard"><span class="hat-ico">🧙</span><span>Mago</span></button>
+          <button type="button" class="hat-option" data-hat="cowboy"><span class="hat-ico">🤠</span><span>Vaquero</span></button>
+          <button type="button" class="hat-option" data-hat="beret"><span class="hat-ico">🎨</span><span>Boina</span></button>
+          <button type="button" class="hat-option" data-hat="party"><span class="hat-ico">🥳</span><span>Fiesta</span></button>
+        </div>
+        <div class="color-custom-row">
+          <button id="hat-none-btn" class="hat-none-btn" type="button" data-hat="none">
+            🚫 Quitar sombrero
+          </button>
+        </div>
+      </div>
+
+      <div id="wardrobe-panel-mustaches" class="hidden">
+        <div id="mustache-options" class="hat-options">
+          <button type="button" class="hat-option" data-mustache="handlebar"><span class="hat-ico">🤵</span><span>Manillar</span></button>
+          <button type="button" class="hat-option" data-mustache="classic"><span class="hat-ico">👨</span><span>Clásico</span></button>
+          <button type="button" class="hat-option" data-mustache="walrus"><span class="hat-ico">🦭</span><span>Morsa</span></button>
+          <button type="button" class="hat-option" data-mustache="pencil"><span class="hat-ico">🕴</span><span>Fino</span></button>
+          <button type="button" class="hat-option" data-mustache="imperial"><span class="hat-ico">👑</span><span>Imperial</span></button>
+          <button type="button" class="hat-option" data-mustache="dali"><span class="hat-ico">🎨</span><span>Dalí</span></button>
+          <button type="button" class="hat-option" data-mustache="viking"><span class="hat-ico">⚔</span><span>Vikingo</span></button>
+          <button type="button" class="hat-option" data-mustache="cat"><span class="hat-ico">🐱</span><span>Bigotes</span></button>
+        </div>
+        <div class="color-custom-row">
+          <button id="mustache-none-btn" class="hat-none-btn" type="button" data-mustache="none">
+            🚫 Quitar bigote
+          </button>
+        </div>
       </div>
     </div>
 
@@ -296,6 +354,34 @@
             </div>
           </label>
 
+          <div class="field-label">
+            <span>Vestimenta de Chuzy</span>
+            <div class="profile-wardrobe-grid">
+              <select id="profile-hat" aria-label="Sombrero de Chuzy">
+                <option value="cap">🧢 Gorra (por defecto)</option>
+                <option value="tophat">🎩 Sombrero de copa</option>
+                <option value="beanie">🧶 Gorro tejido</option>
+                <option value="crown">👑 Corona real</option>
+                <option value="wizard">🧙 Sombrero de mago</option>
+                <option value="cowboy">🤠 Sombrero vaquero</option>
+                <option value="beret">🎨 Boina artística</option>
+                <option value="party">🥳 Gorro de fiesta</option>
+                <option value="none">🚫 Sin sombrero</option>
+              </select>
+              <select id="profile-mustache" aria-label="Bigote de Chuzy">
+                <option value="none">🚫 Sin bigote</option>
+                <option value="handlebar">🤵 Manillar</option>
+                <option value="classic">👨 Clásico</option>
+                <option value="walrus">🦭 Morsa</option>
+                <option value="pencil">🕴 Fino elegante</option>
+                <option value="imperial">👑 Imperial</option>
+                <option value="dali">🎨 Dalí</option>
+                <option value="viking">⚔ Vikingo</option>
+                <option value="cat">🐱 Bigotes felinos</option>
+              </select>
+            </div>
+          </div>
+
           <label class="field-label">
             Lo que Chuzy debe recordar de ti
             <textarea id="profile-notes" rows="3" maxlength="500" placeholder="Ej. Me gusta el desarrollo en Python, prefiero respuestas directas y vivo en México."></textarea>
@@ -312,6 +398,6 @@
     </section>
   </main>
 
-  <script src="/static/face.js?v=26"></script>
+  <script src="/static/face.js?v=30"></script>
 </body>
 </html>

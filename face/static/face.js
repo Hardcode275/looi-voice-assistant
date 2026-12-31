@@ -35,6 +35,19 @@
   const colorSwatchesWrap = document.getElementById("color-swatches");
   const colorCustomInput = document.getElementById("color-custom-input");
   const colorHexLabel = document.getElementById("color-hex-label");
+  const wardrobeBtn = document.getElementById("wardrobe-btn");
+  const wardrobePopover = document.getElementById("wardrobe-popover");
+  const wardrobeCloseBtn = document.getElementById("wardrobe-close-btn");
+  const wardrobeTabHats = document.getElementById("wardrobe-tab-hats");
+  const wardrobeTabMustaches = document.getElementById("wardrobe-tab-mustaches");
+  const wardrobePanelHats = document.getElementById("wardrobe-panel-hats");
+  const wardrobePanelMustaches = document.getElementById("wardrobe-panel-mustaches");
+  const menuWardrobeIco = document.getElementById("menu-wardrobe-ico");
+  const menuWardrobeTag = document.getElementById("menu-wardrobe-tag");
+  const hatOptionsWrap = document.getElementById("hat-options");
+  const hatNoneBtn = document.getElementById("hat-none-btn");
+  const mustacheOptionsWrap = document.getElementById("mustache-options");
+  const mustacheNoneBtn = document.getElementById("mustache-none-btn");
   const captionsToggleBtn = document.getElementById("captions-toggle-btn");
   const usagePill = document.getElementById("usage-pill");
   const timerBadge = document.getElementById("timer-badge");
@@ -81,6 +94,8 @@
   const profileColorInput = document.getElementById("profile-color");
   const profileColorHex = document.getElementById("profile-color-hex");
   const profileColorReset = document.getElementById("profile-color-reset");
+  const profileHatSelect = document.getElementById("profile-hat");
+  const profileMustacheSelect = document.getElementById("profile-mustache");
   const profileMsg = document.getElementById("profile-msg");
   const clearHistoryBtn = document.getElementById("clear-history-btn");
 
@@ -89,6 +104,32 @@
   const CAPTIONS_STORAGE_KEY = "chuzy_captions_enabled";
   const COLOR_STORAGE_KEY = "chuzy_face_color";
   const DEFAULT_FACE_COLOR = "#00e5ff";
+  const HAT_STORAGE_KEY = "chuzy_face_hat";
+  const DEFAULT_FACE_HAT = "cap";
+  const HAT_META = {
+    cap: { icon: "🧢", label: "Gorra" },
+    tophat: { icon: "🎩", label: "Copa" },
+    beanie: { icon: "🧶", label: "Gorro" },
+    crown: { icon: "👑", label: "Corona" },
+    wizard: { icon: "🧙", label: "Mago" },
+    cowboy: { icon: "🤠", label: "Vaquero" },
+    beret: { icon: "🎨", label: "Boina" },
+    party: { icon: "🥳", label: "Fiesta" },
+    none: { icon: "🚫", label: "Sin sombrero" },
+  };
+  const MUSTACHE_STORAGE_KEY = "chuzy_face_mustache";
+  const DEFAULT_FACE_MUSTACHE = "none";
+  const MUSTACHE_META = {
+    none: { icon: "🥸", label: "Ninguno" },
+    handlebar: { icon: "🤵", label: "Manillar" },
+    classic: { icon: "👨", label: "Clásico" },
+    walrus: { icon: "🦭", label: "Morsa" },
+    pencil: { icon: "🕴", label: "Fino" },
+    imperial: { icon: "👑", label: "Imperial" },
+    dali: { icon: "🎨", label: "Dalí" },
+    viking: { icon: "⚔", label: "Vikingo" },
+    cat: { icon: "🐱", label: "Bigotes" },
+  };
 
   let authMode = "login"; // login | register
   let currentUser = null;
@@ -523,6 +564,7 @@
   function openMainMenu() {
     if (!mainMenuPanel || !currentUser) return;
     closeColorPopover();
+    closeWardrobePopover();
     positionPopoverUnderBar(mainMenuPanel);
     mainMenuPanel.classList.remove("hidden");
     if (menuToggleBtn) menuToggleBtn.setAttribute("aria-expanded", "true");
@@ -539,6 +581,184 @@
     if (colorPopover) {
       colorPopover.classList.add("hidden");
     }
+  }
+
+  let userFaceHat = (() => {
+    try {
+      const saved = (localStorage.getItem(HAT_STORAGE_KEY) || "").trim().toLowerCase();
+      if (saved && Object.prototype.hasOwnProperty.call(HAT_META, saved)) {
+        return saved;
+      }
+    } catch (_) {}
+    return DEFAULT_FACE_HAT;
+  })();
+
+  let userFaceMustache = (() => {
+    try {
+      const saved = (localStorage.getItem(MUSTACHE_STORAGE_KEY) || "").trim().toLowerCase();
+      if (saved && Object.prototype.hasOwnProperty.call(MUSTACHE_META, saved)) {
+        return saved;
+      }
+    } catch (_) {}
+    return DEFAULT_FACE_MUSTACHE;
+  })();
+
+  function normalizeFaceHat(value) {
+    if (typeof value !== "string") return DEFAULT_FACE_HAT;
+    const clean = value.trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(HAT_META, clean) ? clean : DEFAULT_FACE_HAT;
+  }
+
+  function normalizeFaceMustache(value) {
+    if (typeof value !== "string") return DEFAULT_FACE_MUSTACHE;
+    const clean = value.trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(MUSTACHE_META, clean) ? clean : DEFAULT_FACE_MUSTACHE;
+  }
+
+  function syncWardrobeSummary() {
+    const hatMeta = HAT_META[userFaceHat] || HAT_META[DEFAULT_FACE_HAT];
+    const mMeta = MUSTACHE_META[userFaceMustache] || MUSTACHE_META[DEFAULT_FACE_MUSTACHE];
+    const hasHat = userFaceHat && userFaceHat !== "none";
+    const hasMustache = userFaceMustache && userFaceMustache !== "none";
+    if (menuWardrobeIco) {
+      menuWardrobeIco.textContent = hasHat ? hatMeta.icon : hasMustache ? mMeta.icon : "👔";
+    }
+    if (menuWardrobeTag) {
+      if (hasHat && hasMustache) {
+        menuWardrobeTag.textContent = `${hatMeta.label} + ${mMeta.label}`;
+      } else if (hasHat) {
+        menuWardrobeTag.textContent = hatMeta.label;
+      } else if (hasMustache) {
+        menuWardrobeTag.textContent = mMeta.label;
+      } else {
+        menuWardrobeTag.textContent = "Libre";
+      }
+    }
+  }
+
+  function applyThemeHat(hat, syncProfileInput = true) {
+    const normalized = normalizeFaceHat(hat);
+    userFaceHat = normalized;
+    try {
+      localStorage.setItem(HAT_STORAGE_KEY, normalized);
+    } catch (_) {}
+
+    if (hatOptionsWrap) {
+      hatOptionsWrap.querySelectorAll(".hat-option").forEach((btn) => {
+        btn.classList.toggle("active", normalizeFaceHat(btn.dataset.hat || "") === normalized);
+      });
+    }
+    if (hatNoneBtn) {
+      hatNoneBtn.classList.toggle("active", normalized === "none");
+    }
+    if (syncProfileInput && profileHatSelect) {
+      profileHatSelect.value = normalized;
+    }
+    syncWardrobeSummary();
+  }
+
+  function applyThemeMustache(mustache, syncProfileInput = true) {
+    const normalized = normalizeFaceMustache(mustache);
+    userFaceMustache = normalized;
+    try {
+      localStorage.setItem(MUSTACHE_STORAGE_KEY, normalized);
+    } catch (_) {}
+
+    if (mustacheOptionsWrap) {
+      mustacheOptionsWrap.querySelectorAll(".hat-option").forEach((btn) => {
+        btn.classList.toggle("active", normalizeFaceMustache(btn.dataset.mustache || "") === normalized);
+      });
+    }
+    if (mustacheNoneBtn) {
+      mustacheNoneBtn.classList.toggle("active", normalized === "none");
+    }
+    if (syncProfileInput && profileMustacheSelect) {
+      profileMustacheSelect.value = normalized;
+    }
+    syncWardrobeSummary();
+  }
+
+  function setWardrobeTab(tabName) {
+    const showMustaches = tabName === "mustaches";
+    if (wardrobeTabHats) {
+      wardrobeTabHats.classList.toggle("active", !showMustaches);
+      wardrobeTabHats.setAttribute("aria-selected", String(!showMustaches));
+    }
+    if (wardrobeTabMustaches) {
+      wardrobeTabMustaches.classList.toggle("active", showMustaches);
+      wardrobeTabMustaches.setAttribute("aria-selected", String(showMustaches));
+    }
+    if (wardrobePanelHats) wardrobePanelHats.classList.toggle("hidden", showMustaches);
+    if (wardrobePanelMustaches) wardrobePanelMustaches.classList.toggle("hidden", !showMustaches);
+  }
+
+  function positionWardrobePopover() {
+    positionPopoverUnderBar(wardrobePopover);
+  }
+
+  function closeWardrobePopover() {
+    if (wardrobePopover) {
+      wardrobePopover.classList.add("hidden");
+    }
+  }
+
+  async function persistUserMustache(mustache) {
+    const normalized = normalizeFaceMustache(mustache);
+    applyThemeMustache(normalized, true);
+    if (!currentUser) return;
+    try {
+      const data = await apiJson("/api/profile", {
+        method: "PUT",
+        body: JSON.stringify({
+          display_name: currentUser.display_name || currentUser.username,
+          tts_voice: currentUser.tts_voice || "Orus",
+          custom_notes: currentUser.custom_notes || "",
+          face_color: userFaceColor,
+          face_hat: userFaceHat,
+          face_mustache: normalized,
+        }),
+      });
+      currentUser = data.user;
+      if (data.session_token) {
+        const stayInSessionOnly = (() => {
+          try {
+            return Boolean(sessionStorage.getItem(TOKEN_STORAGE_KEY)) && !localStorage.getItem(TOKEN_STORAGE_KEY);
+          } catch (_) {
+            return false;
+          }
+        })();
+        saveSessionToken(data.session_token, !stayInSessionOnly);
+      }
+    } catch (_) {}
+  }
+
+  async function persistUserHat(hat) {
+    const normalized = normalizeFaceHat(hat);
+    applyThemeHat(normalized, true);
+    if (!currentUser) return;
+    try {
+      const data = await apiJson("/api/profile", {
+        method: "PUT",
+        body: JSON.stringify({
+          display_name: currentUser.display_name || currentUser.username,
+          tts_voice: currentUser.tts_voice || "Orus",
+          custom_notes: currentUser.custom_notes || "",
+          face_color: userFaceColor,
+          face_hat: normalized,
+        }),
+      });
+      currentUser = data.user;
+      if (data.session_token) {
+        const stayInSessionOnly = (() => {
+          try {
+            return Boolean(sessionStorage.getItem(TOKEN_STORAGE_KEY)) && !localStorage.getItem(TOKEN_STORAGE_KEY);
+          } catch (_) {
+            return false;
+          }
+        })();
+        saveSessionToken(data.session_token, !stayInSessionOnly);
+      }
+    } catch (_) {}
   }
 
   async function persistUserColor(hex, immediate = false) {
@@ -1555,6 +1775,8 @@
   function applyAuthenticatedUser(user) {
     currentUser = user;
     applyThemeColor(user.face_color || DEFAULT_FACE_COLOR, true);
+    applyThemeHat(user.face_hat || DEFAULT_FACE_HAT, true);
+    applyThemeMustache(user.face_mustache || DEFAULT_FACE_MUSTACHE, true);
     try {
       if (user && user.username && user.auth_provider === "local") {
         localStorage.setItem(USERNAME_STORAGE_KEY, user.username);
@@ -1564,6 +1786,7 @@
     if (menuUsernameLabel) menuUsernameLabel.textContent = `@${user.username}`;
     closeMainMenu();
     closeColorPopover();
+    closeWardrobePopover();
     if (user.avatar_url) {
       userAvatar.src = user.avatar_url;
       userAvatar.classList.remove("hidden");
@@ -1586,11 +1809,14 @@
     if (!currentUser) return;
     closeMainMenu();
     closeColorPopover();
+    closeWardrobePopover();
     profileUsernameSub.textContent = `@${currentUser.username}`;
     profileDisplayName.value = currentUser.display_name || "";
     profileVoice.value = currentUser.tts_voice || "Orus";
     profileNotes.value = currentUser.custom_notes || "";
     applyThemeColor(currentUser.face_color || userFaceColor, true);
+    applyThemeHat(currentUser.face_hat || userFaceHat, true);
+    applyThemeMustache(currentUser.face_mustache || userFaceMustache, true);
     profileMsg.classList.add("hidden");
     profileOverlay.classList.remove("hidden");
     syncWakeWordState();
@@ -1776,10 +2002,14 @@
           tts_voice: profileVoice.value,
           custom_notes: profileNotes.value.trim(),
           face_color: profileColorInput ? normalizeHexColor(profileColorInput.value) : userFaceColor,
+          face_hat: profileHatSelect ? normalizeFaceHat(profileHatSelect.value) : userFaceHat,
+          face_mustache: profileMustacheSelect ? normalizeFaceMustache(profileMustacheSelect.value) : userFaceMustache,
         }),
       });
       currentUser = data.user;
       applyThemeColor(currentUser.face_color || userFaceColor, true);
+      applyThemeHat(currentUser.face_hat || userFaceHat, true);
+      applyThemeMustache(currentUser.face_mustache || userFaceMustache, true);
       if (data.session_token) {
         const stayInSessionOnly = (() => {
           try {
@@ -1843,6 +2073,7 @@
       if (!currentUser || !hoyOverlay) return;
       closeMainMenu();
       closeColorPopover();
+      closeWardrobePopover();
       hoyOverlay.classList.remove("hidden");
       syncWakeWordState();
       refreshHoyData();
@@ -1969,6 +2200,7 @@
       if (!currentUser) return;
       closeMainMenu();
       closeColorPopover();
+      closeWardrobePopover();
       gesturesOverlay.classList.remove("hidden");
       syncWakeWordState();
     });
@@ -1979,6 +2211,7 @@
       event.stopPropagation();
       if (!currentUser) return;
       closeMainMenu();
+      closeWardrobePopover();
       const willOpen = colorPopover.classList.contains("hidden");
       if (willOpen) {
         positionColorPopover();
@@ -1990,6 +2223,9 @@
     window.addEventListener("resize", () => {
       if (!colorPopover.classList.contains("hidden")) {
         positionColorPopover();
+      }
+      if (wardrobePopover && !wardrobePopover.classList.contains("hidden")) {
+        positionWardrobePopover();
       }
       if (mainMenuPanel && !mainMenuPanel.classList.contains("hidden")) {
         positionPopoverUnderBar(mainMenuPanel);
@@ -2036,6 +2272,79 @@
       applyThemeColor(DEFAULT_FACE_COLOR, true);
     });
   }
+  if (wardrobeBtn && wardrobePopover) {
+    wardrobeBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!currentUser) return;
+      closeMainMenu();
+      closeColorPopover();
+      const willOpen = wardrobePopover.classList.contains("hidden");
+      if (willOpen) {
+        positionWardrobePopover();
+        wardrobePopover.classList.remove("hidden");
+      } else {
+        closeWardrobePopover();
+      }
+    });
+    wardrobePopover.addEventListener("click", (event) => {
+      event.stopPropagation();
+    });
+    wardrobePopover.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+    });
+  }
+  if (wardrobeCloseBtn) {
+    wardrobeCloseBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeWardrobePopover();
+    });
+  }
+  if (wardrobeTabHats) {
+    wardrobeTabHats.addEventListener("click", () => setWardrobeTab("hats"));
+  }
+  if (wardrobeTabMustaches) {
+    wardrobeTabMustaches.addEventListener("click", () => setWardrobeTab("mustaches"));
+  }
+  if (hatOptionsWrap) {
+    hatOptionsWrap.addEventListener("click", (event) => {
+      const btn = event.target.closest(".hat-option");
+      if (!btn || !btn.dataset.hat) return;
+      persistUserHat(btn.dataset.hat);
+      triggerMotion("nod", 520);
+      spawnRipple(0.85);
+    });
+  }
+  if (hatNoneBtn) {
+    hatNoneBtn.addEventListener("click", () => {
+      persistUserHat("none");
+      spawnRipple(0.7);
+    });
+  }
+  if (profileHatSelect) {
+    profileHatSelect.addEventListener("change", () => {
+      applyThemeHat(profileHatSelect.value, false);
+    });
+  }
+  if (mustacheOptionsWrap) {
+    mustacheOptionsWrap.addEventListener("click", (event) => {
+      const btn = event.target.closest(".hat-option");
+      if (!btn || !btn.dataset.mustache) return;
+      persistUserMustache(btn.dataset.mustache);
+      triggerMotion("nod", 460);
+      spawnRipple(0.8);
+    });
+  }
+  if (mustacheNoneBtn) {
+    mustacheNoneBtn.addEventListener("click", () => {
+      persistUserMustache("none");
+      spawnRipple(0.65);
+    });
+  }
+  if (profileMustacheSelect) {
+    profileMustacheSelect.addEventListener("change", () => {
+      applyThemeMustache(profileMustacheSelect.value, false);
+    });
+  }
   document.addEventListener("click", (event) => {
     if (
       colorPopover &&
@@ -2045,6 +2354,15 @@
       !(colorBtn && colorBtn.contains(event.target))
     ) {
       closeColorPopover();
+    }
+    if (
+      wardrobePopover &&
+      !wardrobePopover.classList.contains("hidden") &&
+      !wardrobePopover.contains(event.target) &&
+      event.target !== wardrobeBtn &&
+      !(wardrobeBtn && wardrobeBtn.contains(event.target))
+    ) {
+      closeWardrobePopover();
     }
     if (
       mainMenuPanel &&
@@ -2105,6 +2423,7 @@
     event.stopPropagation();
     closeMainMenu();
     closeColorPopover();
+    closeWardrobePopover();
     showCaptions("", "");
     if (isRecording) stopBrowserRecording(true);
     if (isPlayingAudio || isDecodingAudio) stopBrowserPlayback(false);
@@ -2407,6 +2726,10 @@
       closeColorPopover();
       return;
     }
+    if (event.code === "Escape" && wardrobePopover && !wardrobePopover.classList.contains("hidden")) {
+      closeWardrobePopover();
+      return;
+    }
     if (event.code === "Escape" && mainMenuPanel && !mainMenuPanel.classList.contains("hidden")) {
       closeMainMenu();
       return;
@@ -2454,6 +2777,10 @@
     }
     if (colorPopover && !colorPopover.classList.contains("hidden")) {
       closeColorPopover();
+      return;
+    }
+    if (wardrobePopover && !wardrobePopover.classList.contains("hidden")) {
+      closeWardrobePopover();
       return;
     }
     triggerInteraction();
@@ -3697,6 +4024,410 @@
     }
   }
 
+  function drawHat(cx, ovalTopY, baseScale, now, palette) {
+    const hat = userFaceHat || DEFAULT_FACE_HAT;
+    if (!hat || hat === "none") return;
+
+    const accent = (palette && palette.eyeColor) || CYAN;
+    const bright = shiftColorBrightness(accent, 48);
+    const darkFill = "rgba(4, 12, 18, 0.96)";
+
+    ctx.save();
+    ctx.translate(cx, ovalTopY);
+    ctx.scale(baseScale, baseScale);
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.strokeStyle = accent;
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 16 * Math.max(0.8, anim.glow);
+    ctx.lineWidth = 3.2;
+
+    if (hat === "cap") {
+      ctx.rotate(-0.07);
+      // Copa redondeada
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-64, 0);
+      ctx.bezierCurveTo(-64, -56, 56, -56, 58, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Costura central y botón superior
+      ctx.save();
+      ctx.globalAlpha = 0.45;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-4, -44);
+      ctx.quadraticCurveTo(10, -24, 12, -2);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = bright;
+      ctx.beginPath();
+      ctx.arc(-4, -48, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Emblema frontal sutil
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(22, -18, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Visera aerodinámica hacia la derecha
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-50, 2);
+      ctx.quadraticCurveTo(28, -12, 102, 8);
+      ctx.quadraticCurveTo(64, 16, -24, 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (hat === "tophat") {
+      // Copa alta elegante
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-50, -4);
+      ctx.lineTo(-58, -94);
+      ctx.quadraticCurveTo(0, -104, 58, -94);
+      ctx.lineTo(50, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Banda luminosa
+      ctx.fillStyle = bright;
+      ctx.globalAlpha = 0.36;
+      ctx.fillRect(-50, -20, 100, 13);
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.moveTo(-51, -20);
+      ctx.lineTo(51, -20);
+      ctx.stroke();
+
+      // Ala curva
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-88, -3);
+      ctx.quadraticCurveTo(-48, 7, 0, 5);
+      ctx.quadraticCurveTo(48, 7, 88, -3);
+      ctx.quadraticCurveTo(62, -9, 0, -7);
+      ctx.quadraticCurveTo(-62, -9, -88, -3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (hat === "beanie") {
+      // Pompón superior
+      ctx.fillStyle = bright;
+      ctx.beginPath();
+      ctx.arc(0, -74, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Gorro tejido
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-64, -10);
+      ctx.bezierCurveTo(-66, -78, 66, -78, 64, -10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Doblez acanalado
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.roundRect(-70, -18, 140, 24, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 2.2;
+      for (let x = -48; x <= 48; x += 24) {
+        ctx.beginPath();
+        ctx.moveTo(x, -15);
+        ctx.lineTo(x, 3);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (hat === "crown") {
+      const pulse = 0.92 + Math.sin(now * 0.005) * 0.08;
+      ctx.scale(pulse, pulse);
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-62, 0);
+      ctx.lineTo(-70, -58);
+      ctx.lineTo(-32, -28);
+      ctx.lineTo(0, -76);
+      ctx.lineTo(32, -28);
+      ctx.lineTo(70, -58);
+      ctx.lineTo(62, 0);
+      ctx.quadraticCurveTo(0, 7, -62, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Joyas brillantes en las puntas
+      const gemCol = "#ffe066";
+      ctx.fillStyle = gemCol;
+      ctx.shadowColor = gemCol;
+      for (const [gx, gy, gr] of [[-70, -61, 5.5], [0, -80, 6.5], [70, -61, 5.5]]) {
+        ctx.beginPath();
+        ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (hat === "wizard") {
+      // Cono curvo de mago
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-54, -4);
+      ctx.quadraticCurveTo(-22, -74, 34, -108);
+      ctx.quadraticCurveTo(18, -62, 54, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Banda mágica y estrellita
+      ctx.fillStyle = "#ffe066";
+      ctx.shadowColor = "#ffe066";
+      const sx = -2;
+      const sy = -42;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const ang = (i * Math.PI) / 4 + now * 0.0012;
+        const r = i % 2 === 0 ? 9.5 : 4;
+        const px = sx + Math.cos(ang) * r;
+        const py = sy + Math.sin(ang) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      // Ala ancha ondulada
+      ctx.shadowColor = accent;
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-94, -2);
+      ctx.quadraticCurveTo(-40, 10, 0, 7);
+      ctx.quadraticCurveTo(46, 10, 94, -2);
+      ctx.quadraticCurveTo(50, -10, 0, -8);
+      ctx.quadraticCurveTo(-50, -10, -94, -2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (hat === "cowboy") {
+      // Copa con hendidura clásica
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-48, -4);
+      ctx.lineTo(-42, -56);
+      ctx.quadraticCurveTo(-26, -74, 0, -54);
+      ctx.quadraticCurveTo(26, -74, 42, -56);
+      ctx.lineTo(48, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Cinta vaquera
+      ctx.beginPath();
+      ctx.moveTo(-47, -15);
+      ctx.lineTo(47, -15);
+      ctx.stroke();
+
+      // Ala levantada a los lados
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-98, -22);
+      ctx.quadraticCurveTo(-70, 12, 0, 6);
+      ctx.quadraticCurveTo(70, 12, 98, -22);
+      ctx.quadraticCurveTo(74, -4, 0, -6);
+      ctx.quadraticCurveTo(-74, -4, -98, -22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (hat === "beret") {
+      ctx.rotate(-0.14);
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-64, 0);
+      ctx.bezierCurveTo(-84, -46, 26, -64, 78, -24);
+      ctx.bezierCurveTo(86, -6, 62, 4, -64, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Rabito superior
+      ctx.beginPath();
+      ctx.moveTo(-4, -44);
+      ctx.quadraticCurveTo(0, -58, 9, -60);
+      ctx.stroke();
+    } else if (hat === "party") {
+      ctx.rotate(0.11);
+      // Cono festivo
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.moveTo(-44, 0);
+      ctx.lineTo(0, -88);
+      ctx.lineTo(44, 0);
+      ctx.quadraticCurveTo(0, 8, -44, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Franjas decorativas
+      ctx.save();
+      ctx.globalAlpha = 0.65;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-28, -26);
+      ctx.quadraticCurveTo(0, -18, 28, -26);
+      ctx.moveTo(-16, -52);
+      ctx.quadraticCurveTo(0, -46, 16, -52);
+      ctx.stroke();
+      ctx.restore();
+
+      // Pompón superior brillante
+      const popCol = "#ff70b8";
+      ctx.fillStyle = popCol;
+      ctx.shadowColor = popCol;
+      ctx.beginPath();
+      ctx.arc(0, -90, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawMustache(mouthX, mouthY, baseScale, now, palette) {
+    const mustache = userFaceMustache || DEFAULT_FACE_MUSTACHE;
+    if (!mustache || mustache === "none") return;
+
+    const accent = (palette && palette.eyeColor) || CYAN;
+    const bright = shiftColorBrightness(accent, 42);
+    const darkFill = "rgba(4, 12, 18, 0.94)";
+    const liftY = mouthY - (22 + anim.mouthOpen * 6) * baseScale;
+    const wiggle = remote.state === "speaking" ? Math.sin(now * 0.025) * 0.04 : 0;
+
+    ctx.save();
+    ctx.translate(mouthX, liftY);
+    ctx.scale(baseScale, baseScale);
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.strokeStyle = accent;
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 14 * Math.max(0.8, anim.glow);
+    ctx.lineWidth = 2.8;
+
+    const drawMirrored = (drawHalf) => {
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.scale(side, 1);
+        ctx.rotate(wiggle);
+        drawHalf();
+        ctx.restore();
+      }
+    };
+
+    if (mustache === "handlebar") {
+      ctx.fillStyle = darkFill;
+      drawMirrored(() => {
+        ctx.beginPath();
+        ctx.moveTo(0, -6);
+        ctx.bezierCurveTo(18, -14, 38, -2, 52, -4);
+        ctx.bezierCurveTo(64, -5, 68, -16, 58, -18);
+        ctx.bezierCurveTo(51, -19, 50, -10, 56, -11);
+        ctx.bezierCurveTo(60, 2, 46, 11, 24, 7);
+        ctx.quadraticCurveTo(10, 4, 0, 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      });
+    } else if (mustache === "classic") {
+      ctx.fillStyle = darkFill;
+      drawMirrored(() => {
+        ctx.beginPath();
+        ctx.moveTo(0, -7);
+        ctx.quadraticCurveTo(22, -11, 52, 8);
+        ctx.quadraticCurveTo(28, 12, 0, 3);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      });
+    } else if (mustache === "walrus") {
+      ctx.fillStyle = darkFill;
+      drawMirrored(() => {
+        ctx.beginPath();
+        ctx.moveTo(0, -8);
+        ctx.bezierCurveTo(24, -14, 54, -2, 58, 18);
+        ctx.quadraticCurveTo(40, 22, 24, 12);
+        ctx.quadraticCurveTo(12, 7, 0, 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      });
+    } else if (mustache === "pencil") {
+      ctx.lineWidth = 3.2;
+      drawMirrored(() => {
+        ctx.beginPath();
+        ctx.moveTo(4, -2);
+        ctx.quadraticCurveTo(22, -10, 46, 1);
+        ctx.stroke();
+      });
+    } else if (mustache === "imperial") {
+      ctx.fillStyle = darkFill;
+      drawMirrored(() => {
+        ctx.beginPath();
+        ctx.moveTo(0, -8);
+        ctx.bezierCurveTo(18, -15, 36, 4, 54, -2);
+        ctx.quadraticCurveTo(70, -8, 66, -22);
+        ctx.quadraticCurveTo(54, -8, 36, 11);
+        ctx.quadraticCurveTo(16, 10, 0, 3);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      });
+    } else if (mustache === "dali") {
+      ctx.lineWidth = 3.0;
+      drawMirrored(() => {
+        ctx.beginPath();
+        ctx.moveTo(3, 0);
+        ctx.bezierCurveTo(24, 2, 46, -8, 56, -32);
+        ctx.stroke();
+        ctx.fillStyle = bright;
+        ctx.beginPath();
+        ctx.arc(56, -33, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    } else if (mustache === "viking") {
+      ctx.fillStyle = darkFill;
+      drawMirrored(() => {
+        ctx.beginPath();
+        ctx.moveTo(0, -8);
+        ctx.quadraticCurveTo(30, -10, 46, 8);
+        ctx.lineTo(44, 28);
+        ctx.lineTo(31, 22);
+        ctx.lineTo(29, 7);
+        ctx.quadraticCurveTo(16, 4, 0, 3);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      });
+    } else if (mustache === "cat") {
+      ctx.lineWidth = 2.6;
+      drawMirrored(() => {
+        for (const [y0, y1] of [[-12, -18], [-4, -4], [4, 10]]) {
+          ctx.beginPath();
+          ctx.moveTo(42, y0);
+          ctx.quadraticCurveTo(64, (y0 + y1) / 2 - 2, 86, y1);
+          ctx.stroke();
+        }
+      });
+    }
+
+    ctx.restore();
+  }
+
   function render(now) {
     const dt = Math.min(0.05, (now - lastTime) / 1000);
     lastTime = now;
@@ -3713,11 +4444,13 @@
     ctx.fillStyle = BG;
     ctx.fillRect(0, 0, w, h);
 
-    // Escala garantizada para que el óvalo completo (incluyendo arco Pomodoro y resplandor) quepa íntegro
+    // Escala garantizada para que el óvalo completo (incluyendo sombrero arriba del óvalo y arco Pomodoro) quepa íntegro
     const availW = Math.max(180, w - 32);
     const availH = Math.max(140, safeBottomBound - safeTopBound - 16);
-    const targetScale = Math.max(0.28, Math.min(1.85, Math.min(availW / 616, availH / 448)));
-    const targetCenterY = (safeTopBound + safeBottomBound) / 2 - 12 * targetScale;
+    const hasHat = Boolean(userFaceHat && userFaceHat !== "none");
+    const frameH = hasHat ? 545 : 448;
+    const targetScale = Math.max(0.28, Math.min(1.7, Math.min(availW / 616, availH / frameH)));
+    const targetCenterY = (safeTopBound + safeBottomBound) / 2 + (hasHat ? 36 : -12) * targetScale;
 
     if (!smoothBaseScale) {
       smoothBaseScale = targetScale;
@@ -3793,10 +4526,18 @@
 
     drawCheekAccents(leftEyeX, rightEyeX, faceCenterY, baseScale, palette);
     drawExpressionAccents(leftEyeX, rightEyeX, eyeW, eyeH, faceCenterY, baseScale, now, palette);
+    drawHat(
+      centerX + anim.gazeX * 0.35 * baseScale,
+      centerY - 178 * baseScale + anim.gazeY * 0.2 * baseScale,
+      baseScale,
+      now,
+      palette
+    );
 
     const mouthX = centerX + anim.gazeX * 0.45 * baseScale;
     const mouthY = centerY + 120 * baseScale + anim.gazeY * 0.35 * baseScale;
     drawMouth(mouthX, mouthY, baseScale, palette);
+    drawMustache(mouthX, mouthY, baseScale, now, palette);
 
     ctx.restore();
 
@@ -3871,6 +4612,8 @@
   }, { capture: true });
 
   applyThemeColor(userFaceColor, true);
+  applyThemeHat(userFaceHat, true);
+  applyThemeMustache(userFaceMustache, true);
   bootstrapAuth();
   requestAnimationFrame(render);
 })();

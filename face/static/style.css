@@ -884,6 +884,116 @@ body {
   border-color: rgba(var(--chuzy-accent-rgb), 0.8);
 }
 
+/* Selector flotante de sombreros */
+.hat-popover {
+  width: min(304px, calc(100vw - 28px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+}
+
+.hat-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.hat-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 4px;
+  border-radius: 12px;
+  border: 1px solid rgba(var(--chuzy-accent-rgb), 0.24);
+  background: rgba(var(--chuzy-accent-rgb), 0.06);
+  color: rgba(226, 248, 255, 0.9);
+  font-size: 11px;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hat-option:hover {
+  transform: translateY(-1px);
+  border-color: rgba(var(--chuzy-accent-rgb), 0.72);
+  background: rgba(var(--chuzy-accent-rgb), 0.14);
+}
+
+.hat-option.active {
+  border-color: #ffffff;
+  background: rgba(var(--chuzy-accent-rgb), 0.24);
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(var(--chuzy-accent-rgb), 0.34);
+}
+
+.hat-ico {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.hat-none-btn {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 130, 150, 0.3);
+  background: rgba(255, 80, 110, 0.07);
+  color: rgba(255, 200, 210, 0.9);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.hat-none-btn:hover {
+  border-color: rgba(255, 130, 150, 0.72);
+  background: rgba(255, 80, 110, 0.15);
+}
+
+.hat-none-btn.active {
+  border-color: #ffffff;
+  background: rgba(255, 95, 125, 0.22);
+  color: #ffffff;
+}
+
+.wardrobe-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.wardrobe-tab {
+  padding: 7px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--chuzy-accent-rgb), 0.22);
+  background: rgba(var(--chuzy-accent-rgb), 0.05);
+  color: rgba(210, 242, 252, 0.78);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.wardrobe-tab:hover {
+  border-color: rgba(var(--chuzy-accent-rgb), 0.6);
+}
+
+.wardrobe-tab.active {
+  border-color: rgba(var(--chuzy-accent-rgb), 0.88);
+  background: rgba(var(--chuzy-accent-rgb), 0.2);
+  color: #ffffff;
+}
+
+.profile-wardrobe-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 520px) {
+  .profile-wardrobe-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Botón único de Menú + panel ordenado */
 .menu-toggle-pill {
   padding: 8px 14px;
@@ -1184,6 +1294,15 @@ body {
     top: max(48px, calc(env(safe-area-inset-top) + 38px));
     width: min(256px, calc(100vw - 24px));
     padding: 10px 12px;
+  }
+
+  .hat-popover {
+    width: min(286px, calc(100vw - 24px));
+  }
+
+  .hat-option {
+    padding: 6px 3px;
+    font-size: 10.5px;
   }
 
   .main-menu-panel {
